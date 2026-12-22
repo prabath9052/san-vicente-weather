@@ -18,7 +18,7 @@ When the last pushed alert has ended, one quiet 'SMN alerts ended' push. State: 
 Recipients: alertNominees/{uid}.smn == true; the admin (prabath9052) is on unless set false.
 Env: DRY_RUN=1 (never sends), SIM_NOW (ISO), FEED_FILE + CAP_DIR + CAP_MAP (offline tests), STATE_FILE, OUT_FILE, ONLY_UID,
      secrets VAPID_PRIVATE_KEY, FB_BOT_EMAIL, FB_BOT_PASSWORD (read only when a push is due)."""
-import json, os, re, sys, unicodedata, datetime as dt, urllib.request, urllib.error, xml.etree.ElementTree as ET
+import json, os, re, sys, time, random, unicodedata, datetime as dt, urllib.request, urllib.error, xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 TZ = dt.timezone(dt.timedelta(hours=-3))
 FEED = "https://ssl.smn.gob.ar/CAP/AR.php"
@@ -150,21 +150,57 @@ def step(state, alerts, now):
     state["sent"] = {k: v for k, v in sent.items() if ptime(v["expires"]) > now - dt.timedelta(days=2)}
     return state, pushes
 
-def fetch(url, timeout=30):
+def fetch(url, timeout=20):
     req = urllib.request.Request(url, headers={"User-Agent": "san-vicente-weather (github.com/prabath9052/san-vicente-weather)"})
     return urllib.request.urlopen(req, timeout=timeout).read()
+
+# --- resilient downloads: SMN sometimes answers 5xx/429, times out, or serves an HTML error page instead of XML ---
+CAP_WORKERS = 3                  # parallel CAP downloads (was 8: bursts caused many HTTPError drops)
+ATTEMPTS = 3                     # 1 try + 2 retries
+BACKOFF = (1.0, 2.0)             # seconds before retry 1 and 2, plus up to 0.5 s jitter
+RETRY_BUDGET = 60.0              # seconds per SMN check: no retry starts after this, so the 150 s station loop is never held up
+RETRY_HTTP = {408, 425, 429, 500, 502, 503, 504}
+_budget = {"end": None}
+def _sleep(s): time.sleep(s)     # patched to a no-op in tests
+
+def transient(e):
+    """retry? 429/5xx/408, network + timeout errors, XML ParseError (HTML error page). Never other 4xx (404, 400, 403 ...)."""
+    if isinstance(e, urllib.error.HTTPError): return e.code in RETRY_HTTP or e.code >= 500
+    if isinstance(e, ET.ParseError): return True
+    return isinstance(e, (urllib.error.URLError, TimeoutError, ConnectionError))
+
+def errtxt(e):
+    return f"HTTPError {e.code}" if isinstance(e, urllib.error.HTTPError) else type(e).__name__
+
+def with_retry(fn, what):
+    """call fn(); retry transient failures up to ATTEMPTS times while the retry budget lasts; re-raise the last error"""
+    for i in range(ATTEMPTS):
+        try: return fn()
+        except Exception as e:
+            left = _budget["end"] is None or time.monotonic() < _budget["end"]
+            if i == ATTEMPTS - 1 or not transient(e) or not left: raise
+            d = BACKOFF[min(i, len(BACKOFF) - 1)] + random.uniform(0, 0.5)
+            print(f"smn: {what} {errtxt(e)}, retry {i + 1}/{ATTEMPTS - 1} in {d:.1f} s"); _sleep(d)
 
 def load_sources(state, now):
     """-> (alerts matching + active, cache). Unchanged non-matching CAP files are not downloaded again."""
     if os.environ.get("FEED_FILE"):
         feed = parse_feed(open(os.environ["FEED_FILE"], "rb").read()); mp = json.load(open(os.environ["CAP_MAP"])) if os.environ.get("CAP_MAP") else {}
         get = lambda u: open(os.path.join(os.environ["CAP_DIR"], mp.get(u.rsplit("/", 1)[1], u.rsplit("/", 1)[1])), "rb").read()
-    else: feed = parse_feed(fetch(FEED)); get = fetch
+    else:
+        _budget["end"] = time.monotonic() + RETRY_BUDGET
+        feed = with_retry(lambda: parse_feed(fetch(FEED)), "feed")
+        get = lambda u: with_retry(lambda: fetch(u), "CAP " + u.rsplit("/", 1)[1])
     cache = state.get("cache", {}); links = [i["link"] for i in feed]; new = [u for u in links if u not in cache]
     def one(u):
-        try: return u, parse_cap(get(u), u)
-        except Exception as e: print("smn: CAP failed", u.rsplit("/", 1)[1], type(e).__name__); return u, None
-    with ThreadPoolExecutor(8) as ex: got = list(ex.map(one, new))
+        try:
+            raw = get(u)
+            try: return u, parse_cap(raw, u)
+            except ET.ParseError:   # HTML error page instead of XML: download once more after a short pause
+                if _budget["end"] is not None and time.monotonic() >= _budget["end"]: raise
+                _sleep(BACKOFF[0]); return u, parse_cap(get(u), u)
+        except Exception as e: print("smn: CAP failed", u.rsplit("/", 1)[1], errtxt(e)); return u, None
+    with ThreadPoolExecutor(CAP_WORKERS) as ex: got = list(ex.map(one, new))
     for u, a in got:
         if a is None: continue
         a = fix_utc(a, now); m = match(a)
@@ -228,7 +264,7 @@ def main():
     except Exception: state = {}
     try: alerts, cache = load_sources(state, now)
     except Exception as e:
-        print("smn: feed failed:", type(e).__name__, getattr(e, "code", "")); return
+        print("smn: feed failed:", errtxt(e)); return
     state["cache"] = cache
     before = json.dumps({k: v for k, v in state.items() if k not in ("cache", "tr")}, sort_keys=True)
     state, pushes = step(state, alerts, now)
