@@ -729,7 +729,10 @@ const PURL='https://prabath9052.github.io/san-vicente-weather/data/precip.json';
 const STALE_H=9;
 const B={s:-42,n:-20,w:-75.5,e:-50},STEP=0.75,V={s:-42,n:-20,w:-75,e:-50};
 const lats=[],lons=[];for(let y=B.s;y<=B.n+1e-9;y+=STEP)lats.push(+y.toFixed(3));for(let x=B.w;x<=B.e+1e-9;x+=STEP)lons.push(+x.toFixed(3));
-const BB=L.latLngBounds([[V.s,V.w],[V.n,V.e]]);const map=L.map('pmap',{zoomSnap:.25,zoomDelta:.5,scrollWheelZoom:true,wheelPxPerZoomLevel:100,wheelDebounceTime:40,touchZoom:true,doubleClickZoom:true,minZoom:4,maxZoom:12,maxBounds:BB.pad(.3),attributionControl:false});L.control.attribution({position:'topright'}).addTo(map);window.SVMAP=map;
+const BB=L.latLngBounds([[V.s,V.w],[V.n,V.e]]);let map=null,dot=null;
+// Lazy init: the Leaflet map (and its ArcGIS tiles) is created only once the user is signed in and the Rain map tab is shown.
+function initMap(){if(map)return;
+map=L.map('pmap',{zoomSnap:.25,zoomDelta:.5,scrollWheelZoom:true,wheelPxPerZoomLevel:100,wheelDebounceTime:40,touchZoom:true,doubleClickZoom:true,minZoom:4,maxZoom:12,maxBounds:BB.pad(.3),attributionControl:false});L.control.attribution({position:'topright'}).addTo(map);window.SVMAP=map;
 const TOUCH=matchMedia('(pointer:coarse)').matches||L.Browser.mobile;
 if(TOUCH){map.dragging.disable();if(map.tap)map.tap.disable();const el=map.getContainer();el.classList.add('sv-touch');let ht=null,sx=0,sy=0,two=false;
  el.addEventListener('touchstart',e=>{two=e.touches.length>1;if(two){clearTimeout(ht);document.getElementById('pmHint').classList.remove('on')}sx=e.touches[0].clientX;sy=e.touches[0].clientY},{passive:true});
@@ -740,7 +743,14 @@ const fit=()=>map.setView(BB.getCenter(),map.getBoundsZoom(BB,false));fit();new 
 L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Shaded_Relief/MapServer/tile/{z}/{y}/{x}',{maxZoom:13,attribution:'© Esri',opacity:.85}).addTo(map);
 map.createPane('lbl');map.getPane('lbl').style.zIndex=450;map.getPane('lbl').style.pointerEvents='none';
 L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}',{pane:'lbl',opacity:.7,attribution:'Labels © Esri'}).addTo(map);
-const dot=L.circleMarker([LAT,LON],{radius:6,color:'#fff',weight:2,fillColor:'#2a6fdb',fillOpacity:1}).addTo(map);
+dot=L.circleMarker([LAT,LON],{radius:6,color:'#fff',weight:2,fillColor:'#2a6fdb',fillOpacity:1}).addTo(map);
+if(days.length)render();
+}
+function mapShown(){const el=document.getElementById('pmap');return document.body.classList.contains('authed')&&document.body.dataset.tab==='map'&&el&&el.clientWidth>0&&el.clientHeight>0}
+function ensureMap(){if(map){if(mapShown()){map.invalidateSize()}return}if(!mapShown())return;try{initMap()}catch(e){console.warn('map init:',e.message)}}
+window.svMapShow=ensureMap;
+new MutationObserver(()=>ensureMap()).observe(document.body,{attributes:true,attributeFilter:['class','data-tab']});
+addEventListener('resize',()=>ensureMap());addEventListener('pageshow',()=>ensureMap());
 const $m=id=>document.getElementById(id);
 const msg=(t,err)=>{const m=$m('pmMsg');m.style.display=t?'block':'none';m.textContent=t||'';m.className='pm-msg'+(err?' err':'')};
 const rgb=h=>[1,3,5].map(i=>parseInt(h.substr(i,2),16));const CRGB=COLS.map(rgb);
@@ -771,6 +781,7 @@ async function loadGrid(){let f=null;try{f=await loadFile()}catch(e){console.war
 function hIdx(){if(!grid?.start)return-1;const s=Date.parse(grid.start+':00Z');return Math.round((Date.parse(days[cur]+'T'+String(hr).padStart(2,'0')+':00:00Z')-s)/36e5)}
 function vals(){if(mode==='day')return grid.daily[cur];const k=hIdx();return grid.hourly?.[k]}
 function render(){
+ if(!map){ensureMap();if(!map)return}
  if(ov){map.removeLayer(ov);ov=null}if(!grid)return;const vv=vals();if(!vv){label();return}
  const nx=lons.length,ny=lats.length,W=nx*8,H=ny*10,cv=document.createElement('canvas');cv.width=W;cv.height=H;const cx=cv.getContext('2d'),im=cx.createImageData(W,H);
  const my=la=>Math.log(Math.tan(Math.PI/4+la*Math.PI/360)),yN=my(B.n),yS=my(B.s);
@@ -787,7 +798,7 @@ function svHour(d,h){const R=window.svRainHours?.(d);return R?R.v[h]??null:null}
 function label(){const d=days[cur];if(!d)return;let t;
  if(mode==='day'){const r=(window.SVR||[]).find(x=>x.d===d);const v=r?med(r.rn):null;t=`San Vicente · ${dn(d)}: ${v==null?'—':svFr(v)+' mm'}`}
  else{const v=svHour(d,hr);t=`San Vicente · ${HH(hr)}: ${v==null?'—':svFr(v)+' mm/h'}`}
- dot.unbindTooltip().bindTooltip(t,(innerWidth<600?{permanent:true,direction:'top',offset:[0,-8],className:'pm-lbl'}:{permanent:true,direction:'right',offset:[8,0],className:'pm-lbl'})).openTooltip();
+ if(dot)dot.unbindTooltip().bindTooltip(t,(innerWidth<600?{permanent:true,direction:'top',offset:[0,-8],className:'pm-lbl'}:{permanent:true,direction:'right',offset:[8,0],className:'pm-lbl'})).openTooltip();
  $m('pmTime').style.display='block';$m('pmTime').textContent=mode==='day'?`${dn(d)} · day total 00–24 GMT-03`:`${dn(d)} · ${HH(hr)} GMT-03`+(vals()?'':' · no data');
  document.querySelectorAll('#pmDays div').forEach((e,i)=>e.classList.toggle('on',i===cur));{const s=$m('pmDays'),o=s.children[cur];if(o){const l=o.offsetLeft-s.offsetLeft,want=l-(s.clientWidth-o.offsetWidth)/2;if(l<s.scrollLeft||l+o.offsetWidth>s.scrollLeft+s.clientWidth||want!==s.scrollLeft&&s.dataset.c!==String(cur)){s.scrollTo({left:Math.max(0,want),behavior:s.dataset.c==null?'auto':'smooth'})}s.dataset.c=cur}}
  $m('pmHr').value=hr;$m('pmHrL').textContent=HH(hr);$m('pmHbar').style.display=mode==='hour'?'flex':'none';
@@ -1063,7 +1074,7 @@ window.addEventListener('svstation',()=>{arrange();hero();glance()});
 // --- tabs ---
 function tagMain(){[...document.querySelector('main').children].forEach(n=>{if(n.dataset.tab||n.id==='tabs'||n.id==='recBanner')return;n.dataset.tab=n.id==='now'?'st':n.id==='mapbox'?'map':n.id==='status'?'fc':'fc'})}
 function setTab(t){tagMain();document.body.dataset.tab=t;localStorage.setItem('svTab',t);document.querySelectorAll('#tabs button').forEach(b=>{b.classList.toggle('on',b.dataset.t===t);b.setAttribute('aria-selected',b.dataset.t===t)});
- if(t==='map'&&window.SVMAP)setTimeout(()=>{SVMAP.invalidateSize()},50);if(innerWidth<=600)scrollTo({top:0})}
+ if(t==='map')setTimeout(()=>{if(window.svMapShow)svMapShow();else if(window.SVMAP)SVMAP.invalidateSize()},50);if(innerWidth<=600)scrollTo({top:0})}
 document.querySelectorAll('#tabs button').forEach(b=>b.onclick=()=>setTab(b.dataset.t));setTab(localStorage.getItem('svTab')||'fc');
 // --- farm alerts ---
 function hrs(hit){const H=hit.map(o=>o.h);const g=[];H.forEach(h=>{const l=g[g.length-1];if(l&&l[1]===h-1)l[1]=h;else g.push([h,h])});return g.map(([a,b])=>a===b?String(a).padStart(2,'0')+':00':String(a).padStart(2,'0')+'–'+String(b+1).padStart(2,'0')+':00').join(', ')}
