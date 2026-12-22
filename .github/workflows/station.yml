@@ -7,6 +7,8 @@ name: Update station current conditions
 # variable STATION_CHAIN=off stops the chain. The cron below stays as the backup restarter.
 # Station data, alert history and alert state are
 # private: restored from Firestore 'private/*' at start (fs_pull) and saved back after each reading (fs_sync).
+# Each pass from 08:00 ART also starts the daily ET0 alert workflow (eto.yml) once a day, because GitHub's cron
+# starts it 4-9 h late (scripts/eto_dispatch.py; eto.yml's cron stays as backup; variable ETO_DISPATCH=off stops it).
 # Each pass also checks station health and (every 10 min) official SMN alerts for San Alberto.
 # Nothing is committed to the repo.
 on:
@@ -51,13 +53,26 @@ jobs:
           STATION_CHAIN: ${{ vars.STATION_CHAIN }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           WORKFLOW_FILE: station.yml
+          # daily ET0 alert on time (scripts/eto_dispatch.py); repository variable ETO_DISPATCH=off stops it
+          ETO_DISPATCH: ${{ vars.ETO_DISPATCH }}
         run: |
           START=$(date +%s); echo "RUN_START=$START" >> "$GITHUB_ENV"
           python3 -u scripts/fs_pull.py
           obs() { python3 -c "import json;print(json.load(open('data/station.json')).get('observed',''))" 2>/dev/null; }
           # poll ~5.5 h (job limit 6 h, timeout 350 min); hand over to the next run 12 min before the end
           END=$(( START + 330*60 )); HANDOFF=$(( END - 12*60 )); handed=0; [ -n "$FORCE_THRESHOLD" ] && END=0
-          last=$(obs); first=1; hb_t=0
+          last=$(obs); first=1; hb_t=0; eto_day=""; eto_tries=0
+          # start the daily ET0 alert (eto.yml) once a day from 08:00 ART; never interrupts polling
+          eto_check() { [ -n "$FORCE_THRESHOLD" ] && return 0
+            local d h out; d=$(TZ=America/Argentina/Buenos_Aires date +%F); h=$(TZ=America/Argentina/Buenos_Aires date +%H)
+            if [ "$d" != "$eto_day" ]; then eto_day=$d; eto_done=0; eto_tries=0; fi
+            [ "${eto_done:-0}" = 1 ] && return 0
+            [ "$((10#$h))" -lt 8 ] && return 0
+            out=$(ETO_TRIES=$eto_tries python3 -u scripts/eto_dispatch.py 2>&1) || true
+            [ -n "$out" ] && echo "$out"
+            case "$out" in *"eto-dispatch: done $d"*) eto_done=1 ;; esac
+            case "$out" in *"eto-dispatch: attempt $d"*) eto_tries=$((eto_tries+1)) ;; esac
+            return 0; }
           while :; do
             if python3 -u scripts/fetch_station.py; then fok=1
               now=$(obs)
@@ -82,6 +97,7 @@ jobs:
               if [ -n "$FORCE_THRESHOLD" ]; then DRY_RUN=1 STATE_FILE=/tmp/smn-test.json OUT_FILE=/tmp/smn-test-out.json python3 -u scripts/smn_alerts.py || true
               else s0=$(cat data/smn-alerts.json data/smn-state.json 2>/dev/null | sha1sum); python3 -u scripts/smn_alerts.py || echo "smn alerts step failed (continuing)"
                 if [ "$s0" != "$(cat data/smn-alerts.json data/smn-state.json 2>/dev/null | sha1sum)" ]; then ONLY_DOCS=smnAlerts,smnState,alertsLog python3 -u scripts/fs_sync.py || true; fi; fi; fi
+            eto_check
             first=0
             if [ $handed = 0 ] && [ -z "$FORCE_THRESHOLD" ] && [ "$(date +%s)" -ge "$HANDOFF" ]; then handed=1
               MODE=handoff python3 -u scripts/station_chain.py || echo "chain: handoff step failed (cron backup will restart)"
