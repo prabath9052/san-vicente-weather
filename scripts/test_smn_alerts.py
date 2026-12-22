@@ -56,4 +56,101 @@ ok(out["source"].endswith("(CC BY 2.5 AR)") and out["alerts"][2]["description"].
 x = run("2026-11-16T16:45:00-03:00"); ok("pushes: 0" in x.stdout, x.stdout)
 x = run("2026-11-17T10:00:00-03:00"); ok("would push end" in x.stdout and json.load(open(t + "/data/smn-alerts.json"))["alerts"] == [], x.stdout)
 x = run("2026-11-17T10:15:00-03:00"); ok("pushes: 0" in x.stdout, x.stdout)
+
+# 6 resilient downloads (fix-smn-retries): retries with backoff, status codes in logs, lower concurrency. No network, no sleeps.
+import io, contextlib, urllib.error, threading, xml.etree.ElementTree as ET
+S._sleep = lambda s: SLEEPS.append(s); SLEEPS = []
+def http(code): return urllib.error.HTTPError("https://ssl.smn.gob.ar/x", code, "err", {}, None)
+FEED_OK = open(os.path.join(D, "feed.xml"), "rb").read()
+HTML = b"<!DOCTYPE html><html><body>503 Service Unavailable<br></body></html>"   # not well-formed XML -> ParseError
+def seq(*items):
+    it = list(items); calls = []
+    def f(url, timeout=20):
+        calls.append(url); x = it.pop(0) if len(it) > 1 else it[0]
+        if isinstance(x, Exception): raise x
+        return x
+    f.calls = calls; return f
+def run_load(fetch_fn):
+    S.fetch = fetch_fn; S._budget["end"] = None; buf = io.StringIO()
+    old = {k: os.environ.pop(k) for k in ("FEED_FILE", "CAP_DIR", "CAP_MAP") if k in os.environ}
+    try:
+        with contextlib.redirect_stdout(buf):
+            try: r = S.load_sources({}, NOW); err = None
+            except Exception as e: r = None; err = e
+    finally: os.environ.update(old)
+    return r, err, buf.getvalue()
+real_fetch = S.fetch
+ok(S.CAP_WORKERS == 3 and S.ATTEMPTS == 3, (S.CAP_WORKERS, S.ATTEMPTS))
+# feed ParseError (HTML page) then OK
+SLEEPS.clear(); f = seq(HTML, HTML, FEED_OK)
+# CAP downloads after the feed: serve saved files
+mp = json.load(open(os.path.join(D, "urlmap.json")))
+def with_caps(feed_seq):
+    base = seq(*feed_seq)
+    def f(url, timeout=20):
+        if url == S.FEED: return base(url)
+        name = mp.get(url.rsplit("/", 1)[1], url.rsplit("/", 1)[1]); return open(os.path.join(D, name), "rb").read()
+    f.base = base; return f
+f = with_caps([HTML, FEED_OK]); r, err, out = run_load(f)
+ok(err is None and len(f.base.calls) == 2 and "feed ParseError, retry 1/2" in out and len(SLEEPS) == 1, (err, out, SLEEPS))
+# feed ParseError fails cleanly after 3 attempts
+SLEEPS.clear(); f = with_caps([HTML]); r, err, out = run_load(f)
+ok(isinstance(err, ET.ParseError) and len(f.base.calls) == 3 and len(SLEEPS) == 2, (err, len(f.base.calls), SLEEPS))
+# transient HTTP 503 / 429 on the feed succeed on retry
+for code in (503, 429, 500):
+    SLEEPS.clear(); f = with_caps([http(code), FEED_OK]); r, err, out = run_load(f)
+    ok(err is None and len(f.base.calls) == 2 and f"HTTPError {code}" in out, (code, err, out))
+# transient failure after max retries -> raised, status logged by main's caller via errtxt
+SLEEPS.clear(); f = with_caps([http(503)]); r, err, out = run_load(f)
+ok(isinstance(err, urllib.error.HTTPError) and err.code == 503 and len(f.base.calls) == 3 and S.errtxt(err) == "HTTPError 503", (err, len(f.base.calls)))
+# network / timeout errors are retried
+for ex in (urllib.error.URLError("down"), TimeoutError("t"), ConnectionResetError("r")):
+    SLEEPS.clear(); f = with_caps([ex, FEED_OK]); r, err, out = run_load(f)
+    ok(err is None and len(f.base.calls) == 2, (ex, err, out))
+# non-retryable 404 / 400 / 403 fail immediately
+for code in (404, 400, 403):
+    SLEEPS.clear(); f = with_caps([http(code), FEED_OK]); r, err, out = run_load(f)
+    ok(isinstance(err, urllib.error.HTTPError) and len(f.base.calls) == 1 and SLEEPS == [] and "retry" not in out, (code, len(f.base.calls), out))
+ok(not S.transient(http(404)) and S.transient(http(503)) and S.transient(http(429)) and not S.transient(ValueError()), "transient()")
+# retry budget exhausted -> no retry
+S._budget["end"] = 0
+SLEEPS.clear()
+try: S.with_retry(lambda: (_ for _ in ()).throw(http(503)), "x"); raised = False
+except urllib.error.HTTPError: raised = True
+ok(raised and SLEEPS == [], "budget exhausted: no retry"); S._budget["end"] = None
+# CAP download: 503 then OK -> parsed; 404 logged with status and not retried; HTML CAP retried once
+cap_calls = {}
+def caps_fetch(url, timeout=20):
+    if url == S.FEED: return FEED_OK
+    n = url.rsplit("/", 1)[1]; cap_calls[n] = cap_calls.get(n, 0) + 1
+    if "2015" in n and cap_calls[n] == 1: raise http(503)
+    name = mp.get(n, n); return open(os.path.join(D, name), "rb").read()
+SLEEPS.clear(); r, err, out = run_load(caps_fetch)
+ok(err is None and any("2015" in k and v == 2 for k, v in cap_calls.items()) and "HTTPError 503, retry 1/2" in out, (err, cap_calls, out))
+alerts = r[0]; ok(len(alerts) >= 1, "alerts still found after a retried CAP")
+def caps_404(url, timeout=20):
+    if url == S.FEED: return FEED_OK
+    n = url.rsplit("/", 1)[1]; cap_calls[n] = cap_calls.get(n, 0) + 1; raise http(404)
+cap_calls.clear(); SLEEPS.clear(); r, err, out = run_load(caps_404)
+ok(err is None and all(v == 1 for v in cap_calls.values()) and "CAP failed" in out and "HTTPError 404" in out and SLEEPS == [], (cap_calls, out))
+def caps_html(url, timeout=20):
+    if url == S.FEED: return FEED_OK
+    n = url.rsplit("/", 1)[1]; cap_calls[n] = cap_calls.get(n, 0) + 1
+    name = mp.get(n, n)
+    if cap_calls[n] == 1: return HTML
+    return open(os.path.join(D, name), "rb").read()
+cap_calls.clear(); SLEEPS.clear(); r, err, out = run_load(caps_html)
+ok(err is None and all(v == 2 for v in cap_calls.values()) and "CAP failed" not in out and len(r[0]) >= 1, (cap_calls, out))
+# concurrency: never more than CAP_WORKERS downloads at once
+live = {"n": 0, "max": 0}; lk = threading.Lock()
+def caps_slow(url, timeout=20):
+    if url == S.FEED: return FEED_OK
+    with lk: live["n"] += 1; live["max"] = max(live["max"], live["n"])
+    time.sleep(0.02)
+    with lk: live["n"] -= 1
+    n = url.rsplit("/", 1)[1]; return open(os.path.join(D, mp.get(n, n)), "rb").read()
+import time
+r, err, out = run_load(caps_slow)
+ok(err is None and 1 <= live["max"] <= 3, ("max parallel", live))
+S.fetch = real_fetch
 print("smn_alerts: all checks passed")
