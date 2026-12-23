@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Daily 08:00 (America/Argentina/Cordoba, UTC-3) Web Push: TODAY's FORECAST reference ET0 + YESTERDAY's station ET0 and rain.
-Two lines, today first:
-  EN "Today, Wed 23 Dec: ET0 6.9 mm (forecast)" / "Yesterday, Tue 22 Dec: ET0 6.3 mm · rain 38.2 mm"
-  ES "Hoy, mié 23 dic: ET0 6.9 mm (pronóstico)" / "Ayer, mar 22 dic: ET0 6.3 mm · lluvia 38.2 mm"
+Three lines, today first:
+  EN "Today, Wed 23 Dec: ET0 6.9 mm (forecast)" / "Alfalfa irrigation: 7.7 mm" / "Yesterday, Tue 22 Dec: ET0 6.3 mm · rain 38.2 mm"
+  ES "Hoy, mié 23 dic: ET0 6.9 mm (pronóstico)" / "Riego alfalfa: 7.7 mm" / "Ayer, mar 22 dic: ET0 6.3 mm · lluvia 38.2 mm"
+Alfalfa irrigation (gross pivot depth) = max(0, ALFALFA_KC x today's forecast ET0 - rain credit) / PIVOT_EFFICIENCY,
+where rain credit = leftover station-measured rain (see rain_credit); omitted when the forecast is unavailable.
 Forecast ET0 = median across the app's 5 Open-Meteo models (ECMWF IFS, GFS, ICON, GEM, best match) of the
 hourly FAO ET0 summed over today's local day (hours 01:00 .. next day 00:00, the A-06 preceding-hour rule),
 the same blend and day total as the app's forecast-accuracy panel (verify.py), but from today's latest
@@ -25,6 +27,11 @@ KEY = "AIzaSyD2kxZAxQw2Ux46PVBSI6HsuD0-Pc1ko0I"
 FS = "https://firestore.googleapis.com/v1/projects/san-vicente-weather/databases/(default)/documents"
 TZ = dt.timezone(dt.timedelta(hours=-3)); ST = os.environ.get("STATE_FILE", "data/eto-state.json")
 TEST = os.environ.get("TEST") == "1"; DRY = os.environ.get("DRY_RUN") == "1"
+# --- Alfalfa irrigation (gross, what the pivot applies) = today's forecast ET0 x ALFALFA_KC / PIVOT_EFFICIENCY ---
+ALFALFA_KC = 0.95        # FAO-56 Table 12, alfalfa hay, averaged over cutting effects, for GRASS-reference ET0 (the forecast is FAO grass ET0; do not use alfalfa-reference ETr factors)
+PIVOT_EFFICIENCY = 0.85  # typical center-pivot application efficiency (assumption; change here if Adrian gives another value)
+RAIN_CREDIT_CAP = 30.0   # mm: most leftover measured rain carried over to later days (assumption)
+RAIN_LOOKBACK_DAYS = 14  # full ART days before today used to rebuild the rain credit (stateless, oldest to newest)
 DOW = {"en": "Mon Tue Wed Thu Fri Sat Sun".split(), "es": "lun mar mié jue vie sáb dom".split()}
 MON = {"en": "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(), "es": "ene feb mar abr may jun jul ago sep oct nov dic".split()}
 LAT, LON = -31.8506, -65.4294
@@ -83,6 +90,96 @@ def forecast_et0(day):
             if v is not None and 0 <= v <= 20: return round(v, 2), "open-meteo daily median (5 models)"
         except Exception: pass
     return None, "unavailable"
+# ---- rain credit for the alfalfa irrigation line (station-measured rain only, never forecast rain) ----
+HL_API = os.environ.get("ETO_HOBO_URL", "https://api.licor.cloud/v2"); HL_DEV = "20537254"
+RAIN_SENSOR, ET_DEV_SENSOR = "10704900-1", "20537254-1"
+def hobo_history():
+    """raw HOBOlink records from RAIN_LOOKBACK_DAYS+1 days ago to now (read-only), or None."""
+    path_file = os.environ.get("ETO_HISTORY_FILE")  # tests: raw records from a file ("fail" = simulate failure)
+    if path_file:
+        if path_file == "fail": raise OSError("simulated history failure")
+        return json.load(open(path_file))
+    tok = os.environ.get("HOBOLINK_API_TOKEN")
+    if not tok: return None
+    end = int(now.timestamp() * 1000)
+    start = int(dt.datetime.combine(today - dt.timedelta(days=RAIN_LOOKBACK_DAYS + 1), dt.time(0), TZ).timestamp() * 1000)
+    out = {}; path = f"/data?deviceSerialNumber={HL_DEV}&startTime={start}&endTime={end}"
+    for _ in range(400):
+        d = json.load(urllib.request.urlopen(urllib.request.Request(HL_API + path, headers={"Authorization": "Bearer " + tok}), timeout=20))
+        for sn in d.get("sensors", []):
+            for blk in sn.get("data", []): out.setdefault(sn["sensorSerialNumber"], []).extend(r for r in blk["records"] if r[1] is not None)
+        if not d.get("moreResults") or not d.get("nextStartTime"): break
+        path = f"/data?deviceSerialNumber={HL_DEV}&startTime={d['nextStartTime']}&endTime={end}"
+    for v in out.values(): v.sort()
+    return out
+def rain_credit():
+    """(credit mm or None, info dict). None = recent rain (yesterday or today) unknown -> show full figure."""
+    info = {"days": [], "source": None}
+    raw = None
+    for a in range(2):
+        try: raw = hobo_history(); break
+        except Exception as e: print(f"rain history fetch failed (attempt {a+1}): {type(e).__name__}"); time.sleep(2 if a == 0 else 0)
+    Hs = hourly_station(["data/station-series.json"])
+    day_rain, day_et, day_hours = {}, {}, {}
+    if raw and raw.get(RAIN_SENSOR):
+        info["source"] = "hobolink"
+        hrs = {}
+        for tms, x in raw[RAIN_SENSOR]:
+            t = dt.datetime.fromtimestamp((tms - 1) / 1000, TZ)  # record stamped at interval end
+            if t > now: continue
+            k = t.strftime("%Y-%m-%dT%H"); hrs.setdefault(k, 0.0); hrs[k] += x
+        for k, v in hrs.items():
+            d = k[:10]; day_rain[d] = day_rain.get(d, 0.0) + v; day_hours[d] = day_hours.get(d, 0) + 1
+        for tms, x in raw.get(ET_DEV_SENSOR, []):  # device daily ET0, stamped at the start of that local day
+            day_et[dt.datetime.fromtimestamp(tms / 1000, TZ).date().isoformat()] = x
+    else:
+        info["source"] = "station-series"
+        for k, r in Hs.items():
+            d = k[:10]; day_hours[d] = day_hours.get(d, 0) + 1
+            if r.get("r") is not None: day_rain[d] = day_rain.get(d, 0.0) + r["r"]
+    # ET0 per day: device daily value, else day max of the computed cumulative e0 (series), else verification history
+    try: V = {r["d"]: (r.get("o") or {}) for r in json.load(open("data/verification.json")).get("days", [])}
+    except Exception: V = {}
+    def et_of(d):
+        if d in day_et: return day_et[d]
+        od_ = obs_day(Hs, d)
+        if od_ and od_.get("et0") is not None: return od_["et0"]
+        return V.get(d, {}).get("et0")
+    def rain_of(d):
+        if day_hours.get(d, 0) >= 22 and d in day_rain: return day_rain[d]
+        if info["source"] == "hobolink":  # fall back to stored series / verification for that day
+            od_ = obs_day(Hs, d)
+            if od_ and od_.get("rain") is not None: return od_["rain"]
+        return V.get(d, {}).get("rain")
+    credit = 0.0
+    for i in range(RAIN_LOOKBACK_DAYS, 0, -1):
+        d = (today - dt.timedelta(days=i)).isoformat()
+        r_, e_ = rain_of(d), et_of(d)
+        if r_ is None or e_ is None:
+            if i == 1: info["missing"] = d; return None, info   # yesterday missing: recent rain unknown
+            # older gap: restart the balance after the gap (credit 0). Carry-over lasts only a few days
+            # (cap 30 mm, ~6 mm/day crop use), so a gap older than yesterday rarely matters.
+            info["days"].append({"d": d, "rain": r_, "et0": e_, "credit": 0.0, "gap": True}); credit = 0.0; continue
+        credit = min(RAIN_CREDIT_CAP, max(0.0, credit + r_ - ALFALFA_KC * e_))
+        info["days"].append({"d": d, "rain": round(r_, 1), "et0": round(e_, 2), "credit": round(credit, 2)})
+    # today's station rain from 00:00 to send time (today's hourly rows, each hour once)
+    tk = sorted(k for k in Hs if k.startswith(ts_))
+    today_rain = None
+    if raw and raw.get(RAIN_SENSOR):
+        vals = [x for tms, x in raw[RAIN_SENSOR] if dt.datetime.fromtimestamp((tms - 1) / 1000, TZ).date() == today and dt.datetime.fromtimestamp((tms - 1) / 1000, TZ) <= now]
+        today_rain = sum(vals) if vals else None
+    if today_rain is None and tk:
+        rv = [Hs[k]["r"] for k in tk if Hs[k].get("r") is not None]
+        today_rain = sum(rv) if rv else None
+    try:
+        obs_ = dt.datetime.fromisoformat(st.get("observed")).astimezone(TZ)
+        if obs_.date() != today or (now - obs_).total_seconds() > 3 * 3600: today_rain = None  # stale station data
+    except Exception: today_rain = None
+    if today_rain is None: info["missing"] = ts_; return None, info
+    credit = min(RAIN_CREDIT_CAP, credit + today_rain)
+    info["todayRain"] = round(today_rain, 1); info["credit"] = round(credit, 2)
+    return credit, info
+
 now = dt.datetime.now(TZ)
 if os.environ.get("ETO_NOW"): now = dt.datetime.fromisoformat(os.environ["ETO_NOW"]).replace(tzinfo=TZ)  # tests only
 if os.environ.get("WAIT_UNTIL_8") == "1" and not TEST:
@@ -109,6 +206,21 @@ rain = od.get("rain") if od else None
 print(f"{ys}: ET0={et} ({src}) computed={od and od.get('et0')} rain={rain} hours={od and od.get('hours')} observed={st.get('observed')}")
 fet, fsrc = forecast_et0(ts_)
 print(f"{ts_}: forecast ET0={fet} ({fsrc})")
+# irrigation only from today's forecast (unrounded); never from yesterday's value
+irr = None; credit = None; rinfo = {}; irr_status = None; gross_full = None
+if fet is not None:
+    gross_full = fet * ALFALFA_KC / PIVOT_EFFICIENCY
+    try: credit, rinfo = rain_credit()
+    except Exception as e: print("rain credit failed:", type(e).__name__, e); credit, rinfo = None, {}
+    use = ALFALFA_KC * fet
+    if credit is None: irr, irr_status = round(gross_full, 1), "norain"
+    else:
+        net = max(0.0, use - credit)
+        irr = round(net / PIVOT_EFFICIENCY, 1)
+        irr_status = "none" if credit <= 0 else ("full" if irr == 0 else "partial")
+        if irr_status == "none" and irr == 0: irr_status = "full"
+print(f"{ts_}: alfalfa irrigation={irr} ({irr_status}) rain credit={credit} Kc {ALFALFA_KC} eff {PIVOT_EFFICIENCY} cap {RAIN_CREDIT_CAP} info={json.dumps({k: v for k, v in rinfo.items() if k != 'days'})}")
+for dd_ in rinfo.get("days", []): print("  balance", dd_)
 def body(lang):
     t = f"{DOW[lang][today.weekday()]} {today.day} {MON[lang][today.month-1]}"
     y = f"{DOW[lang][yd.weekday()]} {yd.day} {MON[lang][yd.month-1]}"
@@ -124,7 +236,15 @@ def body(lang):
         else:
             r = f" · rain {rain:.1f} mm" if rain is not None else ""
             l2 = f"Yesterday, {y}: ET0 {et:.1f} mm{r}"
-    return l1 + "\n" + l2
+    lines = [l1]
+    if irr is not None:  # left out entirely when today's forecast is unavailable
+        es = lang == "es"
+        if irr_status == "full": lines.append("Alfalfa: no hace falta regar (lluvia suficiente)" if es else "Alfalfa: no irrigation needed (enough rain)")
+        elif irr_status == "partial": lines.append(f"Riego alfalfa: {irr:.1f} mm (lluvia descontada)" if es else f"Alfalfa irrigation: {irr:.1f} mm (rain deducted)")
+        elif irr_status == "norain": lines.append(f"Riego alfalfa: {irr:.1f} mm (faltan datos de lluvia)" if es else f"Alfalfa irrigation: {irr:.1f} mm (rain data missing)")
+        else: lines.append(f"Riego alfalfa: {irr:.1f} mm" if es else f"Alfalfa irrigation: {irr:.1f} mm")
+    lines.append(l2)
+    return "\n".join(lines)
 TITLE = {"en": "🌱 Daily ET0", "es": "🌱 ET0 diaria"}
 print("message:", TITLE["en"], "|", body("en").replace("\n", " / "), "||", TITLE["es"], "|", body("es").replace("\n", " / "))
 if DRY: sys.exit(0)
@@ -168,7 +288,10 @@ for uid in uids:
 print("sent", sent, "to", len(uids), "users", "(TEST)" if TEST else "")
 if TEST: sys.exit(0)
 state.update(lastSentDate=ys, sentAt=now.isoformat(timespec="minutes"), et0=et, rain=rain, src=src, sent=sent,
-             forecastEt0=fet, forecastDate=ts_, forecastSrc=fsrc)
+             forecastEt0=fet, forecastDate=ts_, forecastSrc=fsrc,
+             alfalfaIrrigation=irr, alfalfaIrrigationStatus=irr_status, rainCredit=None if credit is None else round(credit, 2),
+             rainCreditTodayRain=rinfo.get("todayRain"), rainCreditSource=rinfo.get("source"), rainCreditDays=rinfo.get("days"),
+             alfalfaKc=ALFALFA_KC, pivotEfficiency=PIVOT_EFFICIENCY, rainCreditCap=RAIN_CREDIT_CAP)
 json.dump(state, open(ST, "w"), indent=1)
 from alert_log import log_alert
 log_alert(now.isoformat(timespec="minutes"), "eto", et if et is not None else fet, body("en"), body("es"), None, st.get("observed"))
