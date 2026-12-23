@@ -23,9 +23,15 @@ DIRS = {"norte": "north", "sur": "south", "este": "east", "oeste": "west", "nore
 D_RE = "(" + "|".join(sorted(DIRS, key=len, reverse=True)) + ")"
 # hazard phrases (normalised Spanish regex -> English); longest first is applied automatically
 PH = [
+ (r"tormentas fuertes a severas", "strong to severe storms"),
+ (r"tormentas aisladas de variada intensidad", "isolated storms of varying intensity"),
+ (r"tormentas de variada intensidad", "storms of varying intensity"),
  (r"tormentas severas", "severe storms"), (r"tormentas fuertes", "strong storms"), (r"tormentas aisladas", "isolated storms"),
  (r"tormentas fuertes aisladas", "isolated strong storms"), (r"tormentas", "storms"), (r"lluvias intensas", "heavy rain"),
+ (r"lluvias persistentes y de variada intensidad", "persistent rain of varying intensity"),
+ (r"lluvias de variada intensidad", "rain of varying intensity"),
  (r"lluvias persistentes", "persistent rain"), (r"lluvias fuertes", "heavy rain"), (r"lluvias", "rain"), (r"lluvia", "rain"),
+ (r"algunas localmente fuertes o puntualmente severas", "some locally strong or severe"),
  (r"algunas localmente severas", "some locally severe"), (r"algunas localmente fuertes", "some locally strong"),
  (r"algunas puntualmente severas", "some locally severe"), (r"algunas fuertes", "some strong"), (r"algunas severas", "some severe"),
  (r"puntualmente severas", "locally severe"), (r"localmente severas", "locally severe"), (r"localmente fuertes", "locally strong"),
@@ -40,7 +46,11 @@ PH = [
  (r"rafagas intensas que pueden localmente superar los (\d+) ?km/h", r"strong gusts that may locally exceed \1 km/h"),
  (r"rafagas que pueden localmente superar los (\d+) ?km/h", r"gusts that may locally exceed \1 km/h"),
  (r"rafagas que pueden superar los (\d+) ?km/h", r"gusts that may exceed \1 km/h"),
- (r"rafagas (?:de|superiores a) (\d+) ?km/h", r"gusts of \1 km/h"),
+ (r"rafagas intensas (?:de )?hasta (\d+) ?km/h", r"strong gusts of up to \1 km/h"),
+ (r"rafagas (?:de )?hasta (\d+) ?km/h", r"gusts of up to \1 km/h"),
+ (r"rafagas que pueden alcanzar los (\d+) ?km/h", r"gusts that may reach \1 km/h"),
+ (r"rafagas superiores a (\d+) ?km/h", r"gusts over \1 km/h"),
+ (r"rafagas de (\d+) ?km/h", r"gusts of \1 km/h"),
  (r"(?:rafagas intensas|fuertes rafagas|rafagas fuertes)", "strong gusts"), (r"rafagas", "gusts"),
  (r"vientos? del sector " + D_RE + r" con velocidades entre (\d+) y (\d+) ?km/h", lambda m: f"{DIRS[m[1]]} winds of {m[2]}–{m[3]} km/h"),
  (r"vientos? del sector " + D_RE, lambda m: f"{DIRS[m[1]]} winds"),
@@ -50,10 +60,12 @@ PH = [
  (r"por momentos de variada intensidad", "at times of varying intensity"), (r"de variada intensidad", "of varying intensity"),
  (r"bancos de niebla que reduciran la visibilidad a menos de (\d+) ?(?:metros|m)", r"fog banks reducing visibility to below \1 m"),
  (r"bancos de niebla", "fog banks"), (r"niebla", "fog"), (r"polvo en suspension", "blowing dust"),
+ (r"especialmente en los niveles mas altos de la cordillera", "especially at the highest elevations of the Andes"),
+ (r"temperaturas extremas:? calor", "extreme heat"), (r"temperaturas extremas:? frio", "extreme cold"),
  (r"temperaturas extremas", "extreme temperatures"), (r"temperaturas muy elevadas", "very high temperatures"),
 ]
 PH = [(re.compile(r"(?<![a-z])" + p + r"(?![a-z])"), e) for p, e in PH]
-CONN = [(", ", ", "), (" y ", " and "), (" e ", " and "), (" o ", " or "), (" u ", " or "), (" con ", " with "), (" acompanadas de ", " with ")]
+CONN = [(", con ", ", with "), (", ", ", "), (" y ", " and "), (" e ", " and "), (" o ", " or "), (" u ", " or "), (" con ", " with "), (" acompanadas de ", " with ")]
 
 def phrases(s):
     """translate a normalised list of hazard phrases; None if any word is left over"""
@@ -69,16 +81,22 @@ def phrases(s):
     return "".join(out)
 
 def cap1(s): return s[:1].upper() + s[1:] if s else s
-LV = {"amarillo": "Yellow", "naranja": "Orange", "rojo": "Red"}
+LV = {"amarillo": "Yellow", "amarilla": "Yellow", "naranja": "Orange", "rojo": "Red", "roja": "Red"}
 SENT = [
  (r"el area (?:sera|se vera|podria ser) afectada por (.+)", lambda m, p: f"The area will be affected by {p(m[1])}."),
  (r"(?:las mismas|los mismos|estas|estos|ademas,? estas) (?:podran|pueden|podrian) (?:estar )?(?:acompanad[ao]s|ir acompanad[ao]s) (?:por|de) (.+)", lambda m, p: f"These may be accompanied by {p(m[1])}."),
- (r"se (?:preven|esperan|prevee?n) valores de precipitacion acumulada entre (\d+) y (\d+) ?mm(,? que (?:pueden|podrian) ser superados (?:de forma|en forma) (?:local|puntual))?",
+ (r"(?:las mismas|los mismos|estas|estos|ademas,? estas) estaran acompanad[ao]s (?:por|de) (.+)", lambda m, p: f"These will be accompanied by {p(m[1])}."),
+ (r"se (?:preven|esperan|prevee?n) valores de precipitacion acumulada entre (\d+) y (\d+) ?mm(,? que (?:pueden|podrian) (?:ser superados|excederse|superarse) (?:de forma|en forma) (?:local|puntual))?",
   lambda m, p: f"Accumulated rainfall of {m[1]}–{m[2]} mm is expected" + (", locally more." if m[3] else ".")),
- (r"se (?:preven|esperan) valores de precipitacion acumulada de (\d+) ?mm(,? que (?:pueden|podrian) ser superados (?:de forma|en forma) (?:local|puntual))?",
+ (r"se (?:preven|esperan) valores de precipitacion acumulada de (\d+) ?mm(,? que (?:pueden|podrian) (?:ser superados|excederse|superarse) (?:de forma|en forma) (?:local|puntual))?",
   lambda m, p: f"Accumulated rainfall of about {m[1]} mm is expected" + (", locally more." if m[2] else ".")),
+ (r"sobre la zona cordillerana de la patagonia,? se (?:preven|esperan) (.+?),? con registros estimados entre (\d+) y (\d+) ?mm(,? pudiendo ser superados (?:localmente|de forma local|en forma puntual))?",
+  lambda m, p: f"In the Andean area of Patagonia, {p(m[1])} is expected, with estimated totals of {m[2]}–{m[3]} mm" + (", locally more." if m[4] else ".")),
  (r"se (?:preve|espera) un marcado (?:ascenso|aumento) de la temperatura y (?:un )?descenso de la humedad", lambda m, p: "A marked rise in temperature and drop in humidity is expected."),
+ (r"este fenomeno puede provocar reduccion de la visibilidad,? (?:un )?repentino aumento de temperaturas? y condiciones (muy )?secas",
+  lambda m, p: f"This phenomenon may cause reduced visibility, a sudden rise in temperature and {'very ' if m[1] else ''}dry conditions."),
  (r"aviso (amarillo|naranja|rojo) por (.+)", lambda m, p: f"{LV[m[1]]} warning: {p(m[2])}"),
+ (r"alerta (amarilla|naranja|roja) por (.+)", lambda m, p: f"{LV[m[1]]} alert: {p(m[2])}"),
  (r"efecto leve a moderado en la salud", lambda m, p: "Mild to moderate health effects."),
  (r"efecto moderado a alto en la salud", lambda m, p: "Moderate to high health effects."),
  (r"efecto alto a extremo en la salud", lambda m, p: "High to extreme health effects."),
@@ -113,6 +131,17 @@ INS = {n(k): v for k, v in {
  "Asegurá puertas y ventanas": "Secure doors and windows.",
  "Hidratate constantemente": "Keep hydrated.", "Tomá agua constantemente": "Drink water regularly.",
  "Evitá la exposición al sol en horas centrales del día": "Avoid sun exposure in the middle of the day.",
+ "Retirá o asegurá objetos que puedan ser arrastrados por el viento, como macetas, sillas o toldos": "Remove or secure objects that could be blown away by the wind, such as flowerpots, chairs or awnings.",
+ "Tené precaución al conducir": "Take care when driving.",
+ "Conducí con precaución": "Drive with care.",
+ "No saques la basura": "Do not put the rubbish out.",
+ "Limpiá desagües y sumideros": "Clear drains and gutters.",
+ "Alejate de zonas inundables": "Keep away from flood-prone areas.",
+ "Cortá el suministro eléctrico si ingresa agua": "Switch off the power if water gets in.",
+ "Evitá salir al momento del fenómeno": "Avoid going out during the event.",
+ "Cerrá puertas y ventanas para evitar la entrada de polvo y aire caliente": "Close doors and windows to keep dust and hot air out.",
+ "Hidratate y protegé tus ojos y nariz del polvo con anteojos y barbijo": "Keep hydrated and protect your eyes and nose from dust with glasses and a mask.",
+ "No enciendas fuego": "Do not light fires.",
 }.items()}
 
 SPLIT = re.compile(r"(?<=[.!?])\s+(?=[¿¡A-ZÁÉÍÓÚÑ0-9])")

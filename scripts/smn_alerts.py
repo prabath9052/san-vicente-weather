@@ -30,7 +30,8 @@ LEVELS = {"yellow": 1, "orange": 2, "red": 3}
 SEV = {"Minor": "yellow", "Moderate": "yellow", "Severe": "orange", "Extreme": "red"}
 EV_EN = {"TORMENTAS": "Storms", "TORMENTAS FUERTES": "Strong storms", "TORMENTAS SEVERAS": "Severe storms", "LLUVIAS": "Rain",
          "LLUVIAS INTENSAS": "Heavy rain", "VIENTO": "Wind", "VIENTO ZONDA": "Zonda wind", "NEVADAS": "Snow", "NIEVE": "Snow",
-         "TEMPERATURAS EXTREMAS": "Extreme temperatures", "CALOR EXTREMO": "Extreme heat", "FRIO EXTREMO": "Extreme cold",
+         "TEMPERATURAS EXTREMAS": "Extreme temperatures", "TEMPERATURAS EXTREMAS CALOR": "Extreme heat", "TEMPERATURAS EXTREMAS FRIO": "Extreme cold",
+         "CALOR EXTREMO": "Extreme heat", "FRIO EXTREMO": "Extreme cold",
          "NIEBLA": "Fog", "POLVO EN SUSPENSION": "Blowing dust", "GRANIZO": "Hail", "CENIZA VOLCANICA": "Volcanic ash"}
 COL = {"yellow": ("yellow", "amarilla"), "orange": ("orange", "naranja"), "red": ("red", "roja")}
 
@@ -103,7 +104,9 @@ def active(a, now):
     return a["status"] == "Actual" and a["msgType"] != "Cancel" and e is not None and e > now
 
 def ev_en(e):
-    n = norm(e); return EV_EN.get(n, e.capitalize() if e.isupper() else e)
+    n = re.sub(r"\s*-\s*ALERTA\s+(?:AMARILLA|NARANJA|ROJA)$", "", norm(e)).replace(":", "")
+    n = re.sub(r"\s+", " ", n).strip()
+    return EV_EN.get(n, e.capitalize() if e.isupper() else e)
 def ev_es(e): return e.capitalize() if e.isupper() else e
 def fmt(t, lang):
     t = ptime(t).astimezone(TZ)

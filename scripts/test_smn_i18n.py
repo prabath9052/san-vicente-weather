@@ -39,3 +39,42 @@ ok(T.translate("El área será afectada por tormentas. Se registrarán heladas f
 ok(T.mt("Otra frase.", {}) is None, "mt off without SMN_MT=1")
 ok(T.translate("", "description") == (None, None) and T.english({"headline": None, "description": "", "instruction": None})["how"] is None, "empty")
 print("smn_i18n: all checks passed")
+
+# 7 real Dec 2026 live SMN alert sentences (San Alberto yellow storm alert + nationwide feed templates)
+sa_desc = ("El área será afectada por tormentas aisladas de variada intensidad, algunas localmente fuertes o puntualmente severas. "
+           "Las mismas estarán acompañadas por abundantes precipitaciones en cortos períodos, actividad eléctrica frecuente, granizo y ráfagas de hasta 90 km/h. "
+           "Se prevén valores de precipitación acumulada entre 20 y 40 mm, que pueden excederse de forma local.")
+en_sa, how_sa = T.translate(sa_desc, "description")
+ok(how_sa == "dict" and en_sa == (
+    "The area will be affected by isolated storms of varying intensity, some locally strong or severe. "
+    "These will be accompanied by heavy rainfall in short periods, frequent lightning, hail and gusts of up to 90 km/h. "
+    "Accumulated rainfall of 20–40 mm is expected, locally more."
+), (how_sa, en_sa))
+ok(not SPANISH.search(en_sa), en_sa)
+
+# Other live Dec 2026 storm, rain, wind, Zonda, and heat-wave sentences
+ok(T.translate("El área será afectada por tormentas de variada intensidad, algunas fuertes. Estas podrían estar acompañadas por abundantes precipitaciones en cortos períodos, granizo, ráfagas intensas de hasta 90 km/h y actividad eléctrica frecuente.", "description") == (
+    "The area will be affected by storms of varying intensity, some strong. These may be accompanied by heavy rainfall in short periods, hail, strong gusts of up to 90 km/h and frequent lightning.", "dict"), "varying storms")
+ok(T.translate("El área será afectada por tormentas fuertes a severas.", "description") == ("The area will be affected by strong to severe storms.", "dict"), "strong to severe")
+ok(T.translate("Sobre la zona cordillerana de la Patagonia, se prevén lluvias persistentes y de variada intensidad, con registros estimados entre 15 y 40 mm, pudiendo ser superados localmente.", "description") == (
+    "In the Andean area of Patagonia, persistent rain of varying intensity is expected, with estimated totals of 15–40 mm, locally more.", "dict"), "patagonia rain")
+ok(T.translate("El área será afectada por vientos del sector oeste con velocidades entre 35 y 60 km/h, con ráfagas que pueden superar los 90 km/h, especialmente en los niveles más altos de la cordillera.", "description") == (
+    "The area will be affected by west winds of 35–60 km/h, with gusts that may exceed 90 km/h, especially at the highest elevations of the Andes.", "dict"), "cordillera wind")
+ok(T.translate("El área será afectada por viento Zonda con velocidades entre 30 y 45 km/h, con ráfagas que pueden alcanzar los 70 km/h. Este fenómeno puede provocar reducción de la visibilidad, un repentino aumento de temperaturas y condiciones secas.", "description") == (
+    "The area will be affected by Zonda wind of 30–45 km/h, with gusts that may reach 70 km/h. This phenomenon may cause reduced visibility, a sudden rise in temperature and dry conditions.", "dict"), "zonda full")
+# Severity preservation: "superiores a" -> "over", not "of"
+ok(T.translate("El área será afectada por ráfagas superiores a 90 km/h.", "description") == ("The area will be affected by gusts over 90 km/h.", "dict"), "gusts over")
+# Heat-wave event names & headlines
+ok(S.ev_en("TEMPERATURAS EXTREMAS CALOR - ALERTA AMARILLA") == "Extreme heat", S.ev_en("TEMPERATURAS EXTREMAS CALOR - ALERTA AMARILLA"))
+ok(S.ev_en("TEMPERATURAS EXTREMAS CALOR - ALERTA ROJA") == "Extreme heat", "heat red")
+ok(S.ev_en("TEMPERATURAS EXTREMAS FRIO - ALERTA NARANJA") == "Extreme cold", "cold orange")
+ok(T.translate("ALERTA AMARILLA POR TEMPERATURAS EXTREMAS CALOR", "description") == ("Yellow alert: extreme heat", "dict"), "heat headline")
+ok(T.translate("ALERTA ROJA POR TEMPERATURAS EXTREMAS CALOR", "description") == ("Red alert: extreme heat", "dict"), "red heat headline")
+# New standard SMN instructions (wind, rain, Zonda)
+ins_zonda = "1- Evitá salir al momento del fenómeno. 2- Cerrá puertas y ventanas para evitar la entrada de polvo y aire caliente. 3- Retirá o asegura objetos que puedan ser arrastrados por el viento, como macetas, sillas o toldos. 4- Conducí con precaución. 5- Hidratate y protegé tus ojos y nariz del polvo con anteojos y barbijo. 6- No enciendas fuego."
+en_iz, how_iz = T.translate(ins_zonda, "instruction")
+ok(how_iz == "dict" and not SPANISH.search(en_iz) and en_iz.count("\n") == 5, (how_iz, en_iz))
+ins_rain = "1- No saques la basura. 2- Limpiá desagües y sumideros. 3- Alejate de zonas inundables. 4- Cortá el suministro eléctrico si ingresa agua. 5- Tené precaución al conducir."
+en_ir, how_ir = T.translate(ins_rain, "instruction")
+ok(how_ir == "dict" and not SPANISH.search(en_ir) and en_ir.count("\n") == 4, (how_ir, en_ir))
+print("smn_i18n (extended Dec 2026 checks): all passed")
