@@ -375,20 +375,26 @@ body.svov :is(.tg-bg,.al-bg,.vf-bg){padding-bottom:calc(var(--tbh,0px) + 0px)}
 @media(min-width:601px){body.svov :is(.tg-bg,.al-bg,.vf-bg){padding-top:var(--tbt,16px)}
  body.svov :is(.tg-m,.al-box,.vf-box){max-height:calc(100vh - var(--tbt,16px) - 16px)}}
 @media(max-width:600px){body.svov .tg-m{max-height:calc(100vh - var(--tbh,0px) - 40px)}body.svov :is(.al-box,.vf-box){max-height:calc(100vh - var(--tbh,0px) - 24px)}}
-</style><link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"><script>// ===== Forecast skill (preview): accuracy-weighted model blend + station bias correction =====
+</style><link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"><script>// ===== Forecast skill: accuracy-weighted model blend + station bias correction =====
 // Weights and corrections are computed daily by scripts/verify.py (forecast_skill.py) from the 1-day-ahead
 // forecast-vs-station history and stored in Firestore private/verification ("skill"). Cached in localStorage.
 // Temperatures: weighted mean of the sources, then + correction (shifts the min–max range shown too).
-// Rain: weighted median. Sources without history (MET Norway, wttr.in) get the average weight. No skill = old blend.
+// Wind (wmean/wmax, 2 m -> 10 m) & RH: per-model 30-day bias correction + debiased accuracy weights, clamped to
+// physical bounds (wind >= 0, RH 0–100). Hourly wind leaves calm hours (<= 3.5 km/h at 2 m) untouched so calm
+// inversions are not masked on spray windows, and transitions smoothly from wmean to wmax at higher winds.
+// Rain: weighted median. Sources without history (MET Norway, wttr.in) get average weight / blend correction.
 (function(){const num=v=>typeof v==='number'&&isFinite(v),ES=()=>window.SV_LANG==='es';
+ const W2M=4.87/Math.log(67.8*10-5.42),clamp=(v,lo,hi)=>Math.max(lo,Math.min(hi,v));
  let SK=null;try{SK=JSON.parse(localStorage.getItem('svSkill')||'null')}catch(e){}
  const ok=s=>s&&s.weights&&s.corr&&num(s.n);
  const wOf=(v,s)=>{const W=(SK.weights||{})[v]||{},k=Object.values(W).filter(num);const avg=k.length?k.reduce((a,b)=>a+b,0)/k.length:1;return num(W[s])?W[s]:avg};
+ const mcOf=(v,s)=>{const M=(SK.mcorr||{})[v]||{};if(num(M[s]))return M[s];return num((SK.corr||{})[v])?SK.corr[v]:0};
+ const hasMC=v=>!!(SK&&SK.mcorr&&SK.mcorr[v]&&Object.values(SK.mcorr[v]).some(x=>num(x)&&x!==0));
  function wmean(p){const S=p.reduce((a,x)=>a+x[1],0);return S>0?p.reduce((a,x)=>a+x[0]*x[1],0)/S:null}
  function wmed(p){p=p.slice().sort((a,b)=>a[0]-b[0]);const S=p.reduce((a,x)=>a+x[1],0);if(!(S>0))return null;let c=0;
   for(let i=0;i<p.length;i++){c+=p[i][1];if(Math.abs(c-S/2)<1e-9&&i+1<p.length)return(p[i][0]+p[i+1][0])/2;if(c>S/2)return p[i][0]}return p[p.length-1][0]}
  // R: forecast day rows, D: per-source daily values, srcs: source keys. Mutates the 1–14 day deterministic rows.
- window.svSkillApply=function(R,D,srcs){if(!ok(SK))return;const cx=num(SK.corr.tmax)?SK.corr.tmax:0,cn=num(SK.corr.tmin)?SK.corr.tmin:0;
+ window.svSkillApply=function(R,D,srcs){if(!ok(SK))return;const cx=num(SK.corr.tmax)?SK.corr.tmax:0,cn=num(SK.corr.tmin)?SK.corr.tmin:0,hw=hasMC('wmax');
   R.forEach(r=>{if(r.ext||r.skill)return;const used=srcs.filter(s=>!(r.dupBM&&s==='best_match'));
    const P=k=>used.map(s=>[D[s]?.[r.d]?.[k],wOf(k==='rain'?'rain':k,s)]).filter(x=>num(x[0]));
    const tx=P('tmax'),tn=P('tmin'),rn=P('rain');
@@ -396,19 +402,47 @@ body.svov :is(.tg-bg,.al-bg,.vf-bg){padding-bottom:calc(var(--tbh,0px) + 0px)}
    if(tx.length){r.txB=wmean(tx)+cx;r.tx=r.tx.map(x=>x+cx)}
    if(tn.length){r.tnB=wmean(tn)+cn;r.tn=r.tn.map(x=>x+cn)}
    if(rn.length&&'rMed7' in r)r.rMed7=Math.max(0,wmed(rn.map(x=>[Math.max(0,x[0]),x[1]])));
+   if(hw&&Array.isArray(r.wi)){
+    const wi=used.map(s=>{const v=D[s]?.[r.d]?.wind;return num(v)?[Math.max(0,v+mcOf('wmax',s)/W2M),wOf('wmax',s)]:null}).filter(Boolean);
+    if(wi.length){r.wiRaw=r.wi.slice();r.wiB=Math.max(0,wmean(wi));r.wi=wi.map(x=>x[0])}
+   }
    r.frost=r.tn.some(x=>x<=2);r.skill=true})};
  // Hourly views: map each hour's model temperatures with one smooth (linear-in-temperature) adjustment so the hourly
- // median curve's min/max equal the day card's corrected min/max (txB/tnB). Shape and model spread are kept; feels-like
- // moves by the same amount. Days without the new blend (no skill, trend days) are left as they were.
+ // median curve's min/max equal the day card's corrected min/max (txB/tnB). Also apply per-model wind (calm-safe
+ // blend of wmean & wmax) and RH bias corrections to x.w (10 m km/h) and x.rh (0–100%).
  window.svSkillHours=function(d,out){const r=(window.SVR||[]).find(x=>x.d===d);if(!r||!r.skill||!num(r.txB)||!num(r.tnB)||!out||!out.length)return;
   const q=a=>{a=(a||[]).filter(num);return a.length?(typeof pct==='function'?pct(a,.5):a.sort((x,y)=>x-y)[a.length>>1]):null};
   const mm=out.map(x=>q(x.t)),v=mm.filter(num);if(v.length<20)return;const lo=Math.min(...v),hi=Math.max(...v),A=r.tnB,B=r.txB;
   const f=hi-lo>=0.5&&B>A?T=>A+(T-lo)*(B-A)/(hi-lo):T=>T+((A-lo)+(B-hi))/2;
-  out.forEach((x,i)=>{x.tRaw=x.t;x.t=(x.t||[]).map(T=>num(T)?f(T):T);if(num(x.fl)&&num(mm[i]))x.fl+=f(mm[i])-mm[i]});out.skill=true};
+  out.forEach((x,i)=>{x.tRaw=x.t;x.t=(x.t||[]).map(T=>num(T)?f(T):T);if(num(x.fl)&&num(mm[i]))x.fl+=f(mm[i])-mm[i]});
+  const ms=out.models;
+  if(ok(SK)&&Array.isArray(ms)&&ms.length){
+   const doRh=hasMC('rh'),doW=hasMC('wmean')||hasMC('wmax');
+   out.forEach(x=>{
+    if(doRh&&Array.isArray(x.rhm)){
+     const p=ms.map((m,j)=>num(x.rhm[j])?[clamp(x.rhm[j]+mcOf('rh',m),0,100),wOf('rh',m)]:null).filter(Boolean);
+     if(p.length){x.rhRaw=x.rh;x.rh=clamp(wmean(p),0,100)}
+    }
+    if(doW&&num(x.w)&&Array.isArray(x.wm)){
+     const wRaw2=x.w*W2M;
+     const pM=ms.map((m,j)=>num(x.wm[j])?[Math.max(0,x.wm[j]*W2M+mcOf('wmean',m)),wOf('wmean',m)]:null).filter(Boolean);
+     const pX=ms.map((m,j)=>num(x.wm[j])?[Math.max(0,x.wm[j]*W2M+mcOf('wmax',m)),wOf('wmax',m)]:null).filter(Boolean);
+     const wM2=pM.length?wmean(pM):wRaw2,wX2=pX.length?wmean(pX):wM2;
+     const alpha=clamp((wRaw2-3.5)/4.5,0,1),beta=clamp((wRaw2-7.0)/5.0,0,1);
+     const w2=Math.max(0,(1-alpha)*wRaw2+alpha*((1-beta)*wM2+beta*wX2));
+     x.wRaw=x.w;x.w=w2/W2M;
+    }
+   });
+  }
+  out.skill=true};
  window.svSkillNote=function(){const el=document.getElementById('skNote');if(!el)return;if(!ok(SK)){el.hidden=true;return}
-  const s=v=>(v>0?'+':v<0?'−':'±')+Math.abs(v).toFixed(1)+' °C',es=ES();
-  el.hidden=false;el.textContent=es?`Ajustado a la estación Fondomonte (últimos ${SK.n} días): máx. ${s(SK.corr.tmax||0)}, mín. ${s(SK.corr.tmin||0)}; modelos ponderados según su precisión. Los valores por hora coinciden con las tarjetas.`
-   :`Adjusted to the Fondomonte station (last ${SK.n} days): max ${s(SK.corr.tmax||0)}, min ${s(SK.corr.tmin||0)}; models weighted by their accuracy. Hourly values match the day cards.`};
+  const s=(v,u,d=1)=>(v>0?'+':v<0?'−':'±')+Math.abs(v).toFixed(d)+u,es=ES();
+  const extra=[];
+  if(hasMC('wmax')&&num(SK.corr.wmax))extra.push((es?'viento máx. ':'max wind ')+s(SK.corr.wmax,' km/h'));
+  if(hasMC('rh')&&num(SK.corr.rh))extra.push((es?'HR ':'RH ')+s(SK.corr.rh,'%',0));
+  const exTxt=extra.length?', '+extra.join(', '):'';
+  el.hidden=false;el.textContent=es?`Ajustado a la estación Fondomonte (últimos ${SK.n} días): máx. ${s(SK.corr.tmax||0,' °C')}, mín. ${s(SK.corr.tmin||0,' °C')}${exTxt}; modelos ponderados según su precisión. Los valores por hora coinciden con las tarjetas.`
+   :`Adjusted to the Fondomonte station (last ${SK.n} days): max ${s(SK.corr.tmax||0,' °C')}, min ${s(SK.corr.tmin||0,' °C')}${exTxt}; models weighted by their accuracy. Hourly values match the day cards.`};
  // refresh the cached skill once signed in; re-render the forecast if it changed
  async function load(){try{if(!window.svFetchPriv)return;const r=await svFetchPriv('verification','about:blank');if(!r.ok)return;const V=await r.json();
   if(!ok(V.skill))return;const n=JSON.stringify(V.skill);if(n===localStorage.getItem('svSkill'))return;localStorage.setItem('svSkill',n);SK=V.skill;
@@ -844,7 +878,7 @@ window.svRainHours=function(d){const h=window.SV_HR?.hourly;if(!h)return null;co
  return{v:mean.map(x=>x*k),max:per.map(a=>a.length?Math.max(...a):0),n:per.map(a=>a.filter(x=>x>=0.1).length),nm:per.map(a=>a.length),pm:idx.map(i=>MODELS.map(m=>({m,v:pv(m,i)}))),target,sum:mean.reduce((s,x)=>s+x*k,0),mtot,orphan:msum===0&&target>0}};
 function hours(d){const h=window.SV_HR?.hourly;if(!h)return null;const out=[];
  h.time.forEach((t,i)=>{if(t.slice(0,10)!==d)return;const g=v=>MODELS.map(m=>h[`${v}_${m}`]?.[i]);
-  out.push({H:t.slice(11,16),t:g('temperature_2m'),fl:md(g('apparent_temperature')),r:MODELS.map(m=>{const v=h[`precipitation_${m}`]?.[i+1];return num(v)?Math.max(0,v):v}),p:md(g('precipitation_probability')),w:md(g('wind_speed_10m')),gu:md(g('wind_gusts_10m')),dir:vecDir(g('wind_direction_10m')),rh:md(g('relative_humidity_2m')),cc:md(g('cloud_cover')),code:h[`weather_code_best_match`]?.[i]??mode(g('weather_code')),code0:h[`weather_code_best_match`]?.[i],codes:g('weather_code'),day:h[`is_day_best_match`]?.[i]??mode(g('is_day'))})});const RH=window.svRainHours(d);if(RH)out.forEach((x,k)=>{x.rv=RH.v[k];x.rmax=RH.max[k];x.rn=RH.n[k];x.rnm=RH.nm[k];x.rpm=RH.pm[k]});out.forEach(x=>{x.code=deriveCode(x)});out.RH=RH;window.svSkillHours&&svSkillHours(d,out);return out}
+  out.push({H:t.slice(11,16),t:g('temperature_2m'),fl:md(g('apparent_temperature')),r:MODELS.map(m=>{const v=h[`precipitation_${m}`]?.[i+1];return num(v)?Math.max(0,v):v}),p:md(g('precipitation_probability')),w:md(g('wind_speed_10m')),wm:g('wind_speed_10m'),gu:md(g('wind_gusts_10m')),dir:vecDir(g('wind_direction_10m')),rh:md(g('relative_humidity_2m')),rhm:g('relative_humidity_2m'),cc:md(g('cloud_cover')),code:h[`weather_code_best_match`]?.[i]??mode(g('weather_code')),code0:h[`weather_code_best_match`]?.[i],codes:g('weather_code'),day:h[`is_day_best_match`]?.[i]??mode(g('is_day'))})});const RH=window.svRainHours(d);if(RH)out.forEach((x,k)=>{x.rv=RH.v[k];x.rmax=RH.max[k];x.rn=RH.n[k];x.rnm=RH.nm[k];x.rpm=RH.pm[k]});out.forEach(x=>{x.code=deriveCode(x)});out.RH=RH;out.models=MODELS;window.svSkillHours&&svSkillHours(d,out);return out}
 // Icon/label derived from the DISPLAYED values (scaled rain, model count, median cloud) so they always agree.
 function deriveCode(x){const rv=x.rv||0,codes=(x.codes||[]).filter(num),n=x.rn||0;
  const thunder=codes.filter(c=>c>=95).length,fog=codes.filter(c=>c===45||c===48).length,snow=codes.filter(c=>c>=71&&c<=77||c===85||c===86).length,show=codes.filter(c=>c>=80&&c<=82).length;

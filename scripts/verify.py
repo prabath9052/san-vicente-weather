@@ -5,8 +5,9 @@ models (ECMWF IFS, GFS, ICON, GEM, best match); daily values per model, then the
 Observed: station hourly series (data/station-series.json 'h'): tmax=max(tx), tmin=min(tn), rain=sum(r), wind mean/max of
 hourly mean wind, RH mean, ET0=day max of cumulative e0. A day needs >= 22 station hours. Output: data/verification.json (last 90 days).
 Env HIST_FILES: extra series JSON files (colon-separated) for backfill.
-Also stores each model's own daily values (days[].fm, backfilled once for older days) and the accuracy-based model
-weights + bias correction derived from them (top-level "skill", see forecast_skill.py) that the app's forecast uses."""
+Also stores each model's own daily values (days[].fm: tmax, tmin, rain, wmean, wmax, rh; backfilled once for older days)
+and the accuracy-based model weights + bias correction derived from them (top-level "skill", see forecast_skill.py) that
+the app's forecast uses."""
 import json, os, sys, statistics as stt, urllib.request, datetime as dt
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import forecast_skill
@@ -34,6 +35,10 @@ def obs_day(H, d):
     return {"tmax": r1(max(g("tx") or g("t"))), "tmin": r1(min(g("tn") or g("t"))), "rain": r1(sum(g("r")), 1),
             "wmean": r1(stt.mean(w)) if w else None, "wmax": r1(max(w)) if w else None,
             "rh": r1(stt.mean(g("rh")), 0) if g("rh") else None, "et0": r1(max(g("e0")), 2) if g("e0") else None, "hours": len(rows)}
+def _needs_fm(x):
+    fm = x.get("fm")
+    if not fm: return True
+    return not any(isinstance(v, dict) and "wmean" in v and "wmax" in v and "rh" in v for v in fm.values())
 def fc_days(d0, d1):
     q = (f"https://previous-runs-api.open-meteo.com/v1/forecast?latitude={LAT}&longitude={LON}&timezone=America%2FArgentina%2FBuenos_Aires"
          f"&wind_speed_unit=kmh&start_date={d0}&end_date={(dt.date.fromisoformat(d1) + dt.timedelta(days=1)).isoformat()}&hourly=" + ",".join(v + "_previous_day1" for v in VARS) + "&models=" + ",".join(MODELS))
@@ -50,8 +55,14 @@ def fc_days(d0, d1):
             p, e = sm("precipitation"), sm("et0_fao_evapotranspiration")
             if len(t) < 22: continue
             per["tmax"].append(max(t)); per["tmin"].append(min(t)); per["rain"].append(sum(p))
-            fm[m] = {"tmax": round(max(t), 1), "tmin": round(min(t), 1), "rain": round(sum(p), 1) if len(p) >= 22 else None}
-            if w: w = [x * W2M for x in w]; per["wmean"].append(stt.mean(w)); per["wmax"].append(max(w))
+            w2 = [x * W2M for x in w] if w else []
+            fm[m] = {
+                "tmax": round(max(t), 1), "tmin": round(min(t), 1), "rain": round(sum(p), 1) if len(p) >= 22 else None,
+                "wmean": round(stt.mean(w2), 1) if len(w2) >= 22 else None,
+                "wmax": round(max(w2), 1) if len(w2) >= 22 else None,
+                "rh": round(stt.mean(rh), 0) if len(rh) >= 22 else None,
+            }
+            if w2: per["wmean"].append(stt.mean(w2)); per["wmax"].append(max(w2))
             if rh: per["rh"].append(stt.mean(rh))
             if e: per["et0"].append(sum(e))
         if not per["tmax"]: continue
@@ -70,15 +81,17 @@ def main():
                 if f.get(k) is not None: f[k] = round(f[k] * W2M, 1)
             f["w2m"] = True; mig += 1
     if mig: print("verify: converted forecast wind to 2 m for", mig, "stored days")
-    bf = sorted(x["d"] for x in V["days"] if "fm" not in x)  # one-off backfill of per-model values for older days
+    bf = sorted(x["d"] for x in V["days"] if _needs_fm(x))  # one-off backfill of per-model values (incl. wind/RH) for older days
     if bf:
         try:
             fcb = fc_days(bf[0], bf[-1])
             for x in V["days"]:
-                if "fm" not in x and x["d"] in fcb: x["fm"] = fcb[x["d"]]["fm"]; mig += 1
-            print("verify: per-model values backfilled for", sum("fm" in x for x in V["days"] if x["d"] in bf), "days")
+                if _needs_fm(x) and x["d"] in fcb: x["fm"] = fcb[x["d"]]["fm"]; mig += 1
+            print("verify: per-model values backfilled for", sum(not _needs_fm(x) for x in V["days"] if x["d"] in bf), "days")
         except Exception as e: print("verify: per-model backfill failed:", e)
-    if mig: V["skill"] = forecast_skill.compute(V["days"])
+    if mig:
+        V["skill"] = forecast_skill.compute(V["days"])
+        V["skill"]["updated"] = dt.datetime.now(TZ).isoformat(timespec="minutes")
     have = {x["d"] for x in V["days"]}
     files = ["data/station-series.json"] + [f for f in os.environ.get("HIST_FILES", "").split(":") if f]
     H = hourly_station(files)
@@ -87,7 +100,7 @@ def main():
     obs = {d: o for d in cand if (o := obs_day(H, d))}
     if not obs:
         if mig: json.dump(V, open(OUT, "w"), ensure_ascii=False, separators=(",", ":"))
-        print("verify: nothing new"); return False
+        print("verify: nothing new"); return bool(mig)
     fc = fc_days(min(obs), max(obs)); new = 0
     for d, o in obs.items():
         if d in fc: fd = dict(fc[d]); fmd = fd.pop("fm", None); V["days"].append({"d": d, "f": fd, "o": o, **({"fm": fmd} if fmd else {})}); new += 1
