@@ -1,14 +1,19 @@
 #!/usr/bin/env python3
-"""Daily 08:00 (America/Argentina/Cordoba, UTC-3) Web Push: YESTERDAY's station reference ET0 (+ rain).
-ET0 = the station's own daily reference ET for yesterday (data/station.json 'etYesterday', the app's
-'Reference ET yesterday (station)' tile); fallback = day max of the computed cumulative e0 series (as verify.py).
-Rain = sum of yesterday's hourly station rain (needs >= 22 station hours).
+"""Daily 08:00 (America/Argentina/Cordoba, UTC-3) Web Push: TODAY's FORECAST reference ET0 only.
+Forecast ET0 = median across the app's 5 Open-Meteo models (ECMWF IFS, GFS, ICON, GEM, best match) of the
+hourly FAO ET0 summed over today's local day (hours 01:00 .. next day 00:00, the A-06 preceding-hour rule),
+the same blend and day total as the app's forecast-accuracy panel (verify.py), but from today's latest
+forecast instead of the 1-day-ahead run. Secondary: Open-Meteo's daily ET0 total for the same models/day.
+Short timeouts and limited retries; if no forecast for today is available the alert still goes out once as
+an honest "forecast not available" notice. Yesterday's measured value is NEVER used in the alert.
+Yesterday's station ET0 and rain are still computed and stored in the state (et0, rain, src) as before.
 Recipients: alertNominees/{uid}.eto == true (prabath9052 on unless set false).
-Exactly once per day: state data/eto-state.json {lastSentDate} (mirrored to Firestore private/etoState by fs_sync).
+Exactly once per day: state data/eto-state.json {lastSentDate} = the day BEFORE the send day (unchanged
+meaning, so the first day after an update never sends twice), mirrored to Firestore private/etoState.
 WAIT_UNTIL_8=1: sleep until 08:00 local (max 90 min) before sending. Before 08:00 without waiting -> skip.
 Test: TEST=1 sends ONE message to prabath9052 only, no state change, no alertsLog entry. DRY_RUN=1: compute only.
 Secrets (env): VAPID_PRIVATE_KEY, FB_BOT_EMAIL, FB_BOT_PASSWORD."""
-import json, os, sys, time, datetime as dt, urllib.request, urllib.error, urllib.parse
+import json, os, sys, time, statistics as stt, datetime as dt, urllib.request, urllib.error, urllib.parse
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from verify import hourly_station, obs_day
 KEY = "AIzaSyD2kxZAxQw2Ux46PVBSI6HsuD0-Pc1ko0I"
@@ -17,38 +22,94 @@ TZ = dt.timezone(dt.timedelta(hours=-3)); ST = os.environ.get("STATE_FILE", "dat
 TEST = os.environ.get("TEST") == "1"; DRY = os.environ.get("DRY_RUN") == "1"
 DOW = {"en": "Mon Tue Wed Thu Fri Sat Sun".split(), "es": "lun mar mié jue vie sáb dom".split()}
 MON = {"en": "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(), "es": "ene feb mar abr may jun jul ago sep oct nov dic".split()}
+LAT, LON = -31.8506, -65.4294
+MODELS = ["ecmwf_ifs025", "gfs_seamless", "icon_seamless", "gem_seamless", "best_match"]
+FC_URL = os.environ.get("ETO_FORECAST_URL", "https://api.open-meteo.com/v1/forecast")
+FC_TIMEOUT = float(os.environ.get("ETO_FORECAST_TIMEOUT", "8"))       # seconds per request
+FC_ATTEMPTS = int(os.environ.get("ETO_FORECAST_ATTEMPTS", "3"))       # primary attempts
+FC_RETRY_WAIT = float(os.environ.get("ETO_FORECAST_RETRY_WAIT", "3"))  # seconds between attempts
 def req(url, data=None, tok=None, method=None):
     h = {"Content-Type": "application/json"}
     if tok: h["Authorization"] = "Bearer " + tok
     r = urllib.request.Request(url, data=json.dumps(data).encode() if data is not None else None, headers=h, method=method)
     return json.load(urllib.request.urlopen(r, timeout=30))
+def fc_get():
+    q = (f"{FC_URL}?latitude={LAT}&longitude={LON}&timezone=America%2FArgentina%2FBuenos_Aires"
+         "&hourly=et0_fao_evapotranspiration&daily=et0_fao_evapotranspiration&models=" + ",".join(MODELS) + "&forecast_days=3")
+    return json.load(urllib.request.urlopen(urllib.request.Request(q, headers={"User-Agent": "san-vicente-weather"}), timeout=FC_TIMEOUT))
+def hourly_day(d, day):
+    """median over models of the local-day sum of hourly ET0 (hours day 01:00 .. next day 00:00); None if no model has all 24."""
+    h = d.get("hourly") or {}; T = h.get("time") or []
+    nxt = (dt.date.fromisoformat(day) + dt.timedelta(days=1)).isoformat() + "T00:00"
+    ids = [i for i, t in enumerate(T) if (t.startswith(day) and not t.endswith("T00:00")) or t == nxt]
+    if len(ids) != 24: return None
+    vals = []
+    for m in MODELS:
+        col = h.get(f"et0_fao_evapotranspiration_{m}") or (h.get("et0_fao_evapotranspiration") if len(MODELS) == 1 else None)
+        if col and all(isinstance(col[i], (int, float)) for i in ids): vals.append(sum(col[i] for i in ids))
+    return stt.median(vals) if vals else None
+def daily_day(d, day):
+    """secondary: median over models of Open-Meteo's daily ET0 total for 'day'."""
+    dd = d.get("daily") or {}; T = dd.get("time") or []
+    if day not in T: return None
+    i = T.index(day); vals = []
+    for m in MODELS:
+        col = dd.get(f"et0_fao_evapotranspiration_{m}") or (dd.get("et0_fao_evapotranspiration") if len(MODELS) == 1 else None)
+        if col and i < len(col) and isinstance(col[i], (int, float)): vals.append(col[i])
+    return stt.median(vals) if vals else None
+def forecast_et0(day):
+    """(value mm or None, source). Never raises."""
+    last = None
+    for a in range(max(1, FC_ATTEMPTS)):
+        try:
+            d = fc_get()
+            v = hourly_day(d, day)
+            if v is not None and 0 <= v <= 20: return round(v, 2), "open-meteo hourly median (5 models)"
+            v = daily_day(d, day)
+            if v is not None and 0 <= v <= 20: return round(v, 2), "open-meteo daily median (5 models)"
+            last = d  # got a response but no usable value for today: try again, it may be a partial response
+            print(f"forecast ET0 for {day} missing in response (attempt {a+1})")
+        except Exception as e:
+            print(f"forecast ET0 fetch failed (attempt {a+1}): {type(e).__name__} {e}")
+        if a + 1 < FC_ATTEMPTS: time.sleep(FC_RETRY_WAIT)
+    if last is not None:
+        try:  # one more try at the secondary source in the last response
+            v = daily_day(last, day)
+            if v is not None and 0 <= v <= 20: return round(v, 2), "open-meteo daily median (5 models)"
+        except Exception: pass
+    return None, "unavailable"
 now = dt.datetime.now(TZ)
+if os.environ.get("ETO_NOW"): now = dt.datetime.fromisoformat(os.environ["ETO_NOW"]).replace(tzinfo=TZ)  # tests only
 if os.environ.get("WAIT_UNTIL_8") == "1" and not TEST:
     t8 = now.replace(hour=8, minute=0, second=0, microsecond=0)
     if now < t8 and (t8 - now).total_seconds() <= 90 * 60:
         print("waiting", int((t8 - now).total_seconds()), "s until 08:00 local"); time.sleep((t8 - now).total_seconds()); now = dt.datetime.now(TZ)
 if not TEST and now.hour < 8: print("before 08:00 local; skipping"); sys.exit(0)
+today = now.date(); ts_ = today.isoformat()
 yd = (now.date() - dt.timedelta(days=1)); ys = yd.isoformat()
 state = json.load(open(ST)) if os.path.exists(ST) else {}
-if not TEST and state.get("lastSentDate") == ys: print("already sent for", ys); sys.exit(0)
+# dedupe key unchanged: lastSentDate = day before the send day. Also accept today's date in case it was ever stored that way.
+def already(s): return (s or {}).get("lastSentDate") in (ys, ts_)
+if not TEST and already(state): print("already sent for", ys); sys.exit(0)
 try: st = json.load(open("data/station.json"))
-except Exception: print("no station.json; skipping"); sys.exit(0)
+except Exception: st = {}
 try: fetched = dt.datetime.fromisoformat(st["observed"])
 except Exception: fetched = None
-# etYesterday = day before the reading's local midnight: require a reading from today (local)
+# yesterday's measured station ET0 / rain: kept for the state only (as before), never shown in the alert
 et = st.get("etYesterday") if fetched and fetched.astimezone(TZ).date() == now.date() else None
 od = obs_day(hourly_station(["data/station-series.json"]), ys)
 src = "station"
 if et is None and od and od.get("et0") is not None: et, src = od["et0"], "computed"
 rain = od.get("rain") if od else None
 print(f"{ys}: ET0={et} ({src}) computed={od and od.get('et0')} rain={rain} hours={od and od.get('hours')} observed={st.get('observed')}")
-if et is None: print("ET0 for yesterday unavailable/stale; skipping (will retry next run)"); sys.exit(0)
+fet, fsrc = forecast_et0(ts_)
+print(f"{ts_}: forecast ET0={fet} ({fsrc})")
 def body(lang):
-    d = f"{DOW[lang][yd.weekday()]} {yd.day} {MON[lang][yd.month-1]}"
-    r = f" · {'lluvia' if lang=='es' else 'rain'} {rain:.1f} mm" if rain is not None else ""
-    return f"{d}: ET0 {et:.1f} mm{r}"
-TITLE = {"en": "🌱 Reference ET0 yesterday", "es": "🌱 ET0 de referencia de ayer"}
-print("message:", TITLE["en"], "|", body("en"))
+    d = f"{DOW[lang][today.weekday()]} {today.day} {MON[lang][today.month-1]}"
+    if fet is None: return f"{d}: pronóstico de ET0 no disponible" if lang == "es" else f"{d}: ET0 forecast not available"
+    return f"{d}: ET0 {fet:.1f} mm ({'pronóstico' if lang == 'es' else 'forecast'})"
+TITLE = {"en": "🌱 Forecast ET0 today", "es": "🌱 Pronóstico de ET0 de hoy"}
+print("message:", TITLE["en"], "|", body("en"), "||", TITLE["es"], "|", body("es"))
 if DRY: sys.exit(0)
 if not os.environ.get("VAPID_PRIVATE_KEY") or not os.environ.get("FB_BOT_PASSWORD"): print("missing secrets; not sending"); sys.exit(0)
 from pywebpush import webpush, WebPushException
@@ -60,7 +121,7 @@ adm = req(FS + "/usernames/prabath9052").get("fields", {}).get("authUid", {}).ge
 if not TEST:  # re-check shared state right before sending (another run may have sent meanwhile)
     try:
         raw = req(f"{FS}/private/etoState", tok=tok).get("fields", {}).get("json", {}).get("stringValue")
-        if raw and json.loads(raw).get("lastSentDate") == ys: print("already sent for", ys, "(Firestore)"); sys.exit(0)
+        if raw and already(json.loads(raw)): print("already sent for", ys, "(Firestore)"); sys.exit(0)
     except urllib.error.HTTPError as e:
         if e.code != 404: print("etoState check failed HTTP", e.code, "; not sending"); sys.exit(1)
 if TEST: uids = [adm] if adm else []
@@ -89,7 +150,8 @@ for uid in uids:
         req(f"{FS}/pushSubs/{uid}?updateMask.fieldPaths=subs", {"fields": {"subs": {"mapValue": {"fields": keep}}}}, tok=tok, method="PATCH")
 print("sent", sent, "to", len(uids), "users", "(TEST)" if TEST else "")
 if TEST: sys.exit(0)
-state.update(lastSentDate=ys, sentAt=now.isoformat(timespec="minutes"), et0=et, rain=rain, src=src, sent=sent)
+state.update(lastSentDate=ys, sentAt=now.isoformat(timespec="minutes"), et0=et, rain=rain, src=src, sent=sent,
+             forecastEt0=fet, forecastDate=ts_, forecastSrc=fsrc)
 json.dump(state, open(ST, "w"), indent=1)
 from alert_log import log_alert
-log_alert(now.isoformat(timespec="minutes"), "eto", et, body("en"), body("es"), None, st.get("observed"))
+log_alert(now.isoformat(timespec="minutes"), "eto", fet, body("en"), body("es"), None, st.get("observed"))
