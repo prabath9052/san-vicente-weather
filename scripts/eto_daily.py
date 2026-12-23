@@ -1,15 +1,20 @@
 #!/usr/bin/env python3
-"""Daily 08:00 (America/Argentina/Cordoba, UTC-3) Web Push: TODAY's FORECAST reference ET0 only.
+"""Daily 08:00 (America/Argentina/Cordoba, UTC-3) Web Push: TODAY's FORECAST reference ET0 + YESTERDAY's station ET0 and rain.
+Two lines, today first:
+  EN "Today, Wed 23 Dec: ET0 6.9 mm (forecast)" / "Yesterday, Tue 22 Dec: ET0 6.3 mm · rain 38.2 mm"
+  ES "Hoy, mié 23 dic: ET0 6.9 mm (pronóstico)" / "Ayer, mar 22 dic: ET0 6.3 mm · lluvia 38.2 mm"
 Forecast ET0 = median across the app's 5 Open-Meteo models (ECMWF IFS, GFS, ICON, GEM, best match) of the
 hourly FAO ET0 summed over today's local day (hours 01:00 .. next day 00:00, the A-06 preceding-hour rule),
 the same blend and day total as the app's forecast-accuracy panel (verify.py), but from today's latest
 forecast instead of the 1-day-ahead run. Secondary: Open-Meteo's daily ET0 total for the same models/day.
-Short timeouts and limited retries; if no forecast for today is available the alert still goes out once as
-an honest "forecast not available" notice. Yesterday's measured value is NEVER used in the alert.
-Yesterday's station ET0 and rain are still computed and stored in the state (et0, rain, src) as before.
+Short timeouts and limited retries; if no forecast for today is available the today line says so.
+Yesterday (unchanged from before): the station's own daily reference ET for yesterday (data/station.json
+'etYesterday'); fallback = day max of the computed cumulative e0 series (as verify.py); rain = sum of
+yesterday's hourly station rain (needs >= 22 station hours, else rain is left out, as before).
+If yesterday's ET0 is unavailable the yesterday line says so. Yesterday's value is NEVER put on the today line.
 Recipients: alertNominees/{uid}.eto == true (prabath9052 on unless set false).
 Exactly once per day: state data/eto-state.json {lastSentDate} = the day BEFORE the send day (unchanged
-meaning, so the first day after an update never sends twice), mirrored to Firestore private/etoState.
+meaning), mirrored to Firestore private/etoState by fs_sync.
 WAIT_UNTIL_8=1: sleep until 08:00 local (max 90 min) before sending. Before 08:00 without waiting -> skip.
 Test: TEST=1 sends ONE message to prabath9052 only, no state change, no alertsLog entry. DRY_RUN=1: compute only.
 Secrets (env): VAPID_PRIVATE_KEY, FB_BOT_EMAIL, FB_BOT_PASSWORD."""
@@ -95,7 +100,7 @@ try: st = json.load(open("data/station.json"))
 except Exception: st = {}
 try: fetched = dt.datetime.fromisoformat(st["observed"])
 except Exception: fetched = None
-# yesterday's measured station ET0 / rain: kept for the state only (as before), never shown in the alert
+# yesterday's measured station ET0 / rain, exactly as before
 et = st.get("etYesterday") if fetched and fetched.astimezone(TZ).date() == now.date() else None
 od = obs_day(hourly_station(["data/station-series.json"]), ys)
 src = "station"
@@ -105,11 +110,23 @@ print(f"{ys}: ET0={et} ({src}) computed={od and od.get('et0')} rain={rain} hours
 fet, fsrc = forecast_et0(ts_)
 print(f"{ts_}: forecast ET0={fet} ({fsrc})")
 def body(lang):
-    d = f"{DOW[lang][today.weekday()]} {today.day} {MON[lang][today.month-1]}"
-    if fet is None: return f"{d}: pronóstico de ET0 no disponible" if lang == "es" else f"{d}: ET0 forecast not available"
-    return f"{d}: ET0 {fet:.1f} mm ({'pronóstico' if lang == 'es' else 'forecast'})"
-TITLE = {"en": "🌱 Forecast ET0 today", "es": "🌱 Pronóstico de ET0 de hoy"}
-print("message:", TITLE["en"], "|", body("en"), "||", TITLE["es"], "|", body("es"))
+    t = f"{DOW[lang][today.weekday()]} {today.day} {MON[lang][today.month-1]}"
+    y = f"{DOW[lang][yd.weekday()]} {yd.day} {MON[lang][yd.month-1]}"
+    if lang == "es":
+        l1 = f"Hoy, {t}: pronóstico de hoy no disponible" if fet is None else f"Hoy, {t}: ET0 {fet:.1f} mm (pronóstico)"
+        if et is None: l2 = f"Ayer, {y}: datos de ayer no disponibles"
+        else:
+            r = f" · lluvia {rain:.1f} mm" if rain is not None else ""
+            l2 = f"Ayer, {y}: ET0 {et:.1f} mm{r}"
+    else:
+        l1 = f"Today, {t}: today's forecast not available" if fet is None else f"Today, {t}: ET0 {fet:.1f} mm (forecast)"
+        if et is None: l2 = f"Yesterday, {y}: yesterday's data not available"
+        else:
+            r = f" · rain {rain:.1f} mm" if rain is not None else ""
+            l2 = f"Yesterday, {y}: ET0 {et:.1f} mm{r}"
+    return l1 + "\n" + l2
+TITLE = {"en": "🌱 Daily ET0", "es": "🌱 ET0 diaria"}
+print("message:", TITLE["en"], "|", body("en").replace("\n", " / "), "||", TITLE["es"], "|", body("es").replace("\n", " / "))
 if DRY: sys.exit(0)
 if not os.environ.get("VAPID_PRIVATE_KEY") or not os.environ.get("FB_BOT_PASSWORD"): print("missing secrets; not sending"); sys.exit(0)
 from pywebpush import webpush, WebPushException
@@ -154,4 +171,4 @@ state.update(lastSentDate=ys, sentAt=now.isoformat(timespec="minutes"), et0=et, 
              forecastEt0=fet, forecastDate=ts_, forecastSrc=fsrc)
 json.dump(state, open(ST, "w"), indent=1)
 from alert_log import log_alert
-log_alert(now.isoformat(timespec="minutes"), "eto", fet, body("en"), body("es"), None, st.get("observed"))
+log_alert(now.isoformat(timespec="minutes"), "eto", et if et is not None else fet, body("en"), body("es"), None, st.get("observed"))

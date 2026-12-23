@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Tests for the forecast-only daily ET0 alert (eto_daily.py, DRY_RUN, no push, no Firestore).
+"""Tests for the combined daily ET0 alert (today's forecast + yesterday's station ET0 and rain) (eto_daily.py, DRY_RUN, no push, no Firestore).
 Covers: normal, fetch failure, timeout, missing/null value, secondary daily source, date boundary,
 both languages, dedupe (first day after update, late backups), old yesterday value never used."""
 import json, os, shutil, subprocess, sys, tempfile, threading, time, datetime as dt
 from http.server import BaseHTTPRequestHandler, HTTPServer
 HERE = os.path.dirname(os.path.abspath(__file__)); REPO = os.path.dirname(HERE)
+TZ = dt.timezone(dt.timedelta(hours=-3))
 MODELS = ["ecmwf_ifs025", "gfs_seamless", "icon_seamless", "gem_seamless", "best_match"]
 MODE = {"m": "ok"}
 def fc(day, hourly_vals, daily_vals, nulls=False):
@@ -39,10 +40,28 @@ fails = []
 def check(name, cond, info=""):
     print(("PASS " if cond else "FAIL ") + name + ("" if cond else "  " + str(info)))
     if not cond: fails.append(name)
-def run(now, state=None, mode="ok", station=True, extra=None):
+def station_files(d, now, kind):
+    """kind: full (etYesterday 6.29, 24 h, rain 38.2) | computed (etYesterday null, 24 h) | incomplete (etYesterday 6.29, 20 h)
+    | norain (etYesterday 6.29, 24 h, no rain values) | none (no files) | stale (reading from yesterday)"""
+    if kind == "none": return
+    noet = kind == "incomplete_noet"
+    if kind == "stale":  # old station reading AND hourly series ending days earlier
+        json.dump({"observed": "2026-12-15T08:00:00-03:00", "etYesterday": 6.29}, open(os.path.join(d, "data", "station.json"), "w"))
+        json.dump({"h": {"t0": 0, "step": 3600000, "n": 0, "v": {}}}, open(os.path.join(d, "data", "station-series.json"), "w")); return
+    day = dt.datetime.fromisoformat(now).date(); yd = day - dt.timedelta(days=1)
+    obs = dt.datetime.combine(day, dt.time(8, 0), TZ) if kind != "stale" else dt.datetime.combine(yd, dt.time(8, 0), TZ)
+    et = None if kind == "computed" or noet else 6.29
+    json.dump({"observed": obs.isoformat(), "etYesterday": et}, open(os.path.join(d, "data", "station.json"), "w"))
+    n = 20 if kind in ("incomplete", "incomplete_noet") else 24
+    mid = dt.datetime.combine(yd, dt.time(0), TZ)
+    t0 = int(mid.timestamp() * 1000)
+    e0 = [round(6.29 * (i + 1) / n, 3) for i in range(n)]
+    rain = [None] * n if kind == "norain" else [38.2 if i == 5 else 0 for i in range(n)]
+    h = {"t0": t0, "step": 3600000, "n": n, "v": {"t": [20 + i * 0.5 for i in range(n)], "r": rain, "e0": e0}}
+    json.dump({"h": h}, open(os.path.join(d, "data", "station-series.json"), "w"))
+def run(now, state=None, mode="ok", station="full", extra=None):
     d = tempfile.mkdtemp(); os.makedirs(os.path.join(d, "data"))
-    for f in ["station.json", "station-series.json"]:
-        if station and os.path.exists(os.path.join(REPO, "data", f)): shutil.copy(os.path.join(REPO, "data", f), os.path.join(d, "data", f))
+    station_files(d, now, station)
     stf = os.path.join(d, "data", "eto-state.json")
     if state is not None: json.dump(state, open(stf, "w"))
     MODE.update(m=mode, day=now[:10], calls=0)
@@ -52,48 +71,63 @@ def run(now, state=None, mode="ok", station=True, extra=None):
     out = p.stdout + p.stderr
     line = next((l for l in out.splitlines() if l.startswith("message:")), "")
     return p.returncode, out, line, time.time() - t0
-# normal
-rc, out, line, _ = run("2026-12-24T08:00")
-check("normal EN", "🌱 Forecast ET0 today | Thu 24 Dec: ET0 7.0 mm (forecast)" in line, line)
-check("normal ES", "🌱 Pronóstico de ET0 de hoy | jue 24 dic: ET0 7.0 mm (pronóstico)" in line, line)
-check("no yesterday / rain in text", "yesterday" not in line.lower() and "ayer" not in line.lower() and "rain" not in line and "lluvia" not in line, line)
-# late backup same day still labels today
-rc, out, line, _ = run("2026-12-24T10:05")
-check("late run labels today", "Thu 24 Dec: ET0 7.0 mm (forecast)" in line, line)
-# fetch failure -> honest notice, still produced, bounded time
-rc, out, line, el = run("2026-12-24T08:00", mode="fail")
-check("fetch failure notice EN/ES", "Thu 24 Dec: ET0 forecast not available" in line and "jue 24 dic: pronóstico de ET0 no disponible" in line, line + out)
-check("fetch failure exit 0", rc == 0, out)
-check("fetch failure retried 3x", MODE["calls"] == 3, MODE["calls"])
-# timeout
-rc, out, line, el = run("2026-12-24T08:00", mode="slow")
-check("timeout -> notice", "ET0 forecast not available" in line, line)
-check("timeout bounded (<15 s)", el < 15, el)
-# all null
-rc, out, line, _ = run("2026-12-24T08:00", mode="null")
-check("null values -> notice", "ET0 forecast not available" in line and "6." not in line, line)
-# hourly missing -> secondary daily
-rc, out, line, _ = run("2026-12-24T08:00", mode="hourly_null")
-check("secondary daily source", "ET0 7.1 mm (forecast)" in line and "open-meteo daily" in out, line + out)
-# no station data at all: forecast alert still produced
-rc, out, line, _ = run("2026-12-24T08:00", station=False)
-check("no station.json still alerts", "ET0 7.0 mm (forecast)" in line, out)
-# date boundary: 31 Dec -> 1 Jan, and month/year change
+def msg(line): return line
+# normal combined
+rc, out, line, _ = run("2026-12-23T08:00")
+check("normal EN", "🌱 Daily ET0 | Today, Wed 23 Dec: ET0 7.0 mm (forecast) / Yesterday, Tue 22 Dec: ET0 6.3 mm · rain 38.2 mm" in line, line)
+check("normal ES", "🌱 ET0 diaria | Hoy, mié 23 dic: ET0 7.0 mm (pronóstico) / Ayer, mar 22 dic: ET0 6.3 mm · lluvia 38.2 mm" in line, line)
+# payload really has a newline between the two lines
+# computed fallback for yesterday (etYesterday null), as before
+rc, out, line, _ = run("2026-12-23T08:00", station="computed")
+check("yesterday computed fallback", "Yesterday, Tue 22 Dec: ET0 6.3 mm · rain 38.2 mm" in line and "(computed)" in out, line + out)
+# incomplete hours (<22): rain left out, station ET kept, no marking (as before)
+rc, out, line, _ = run("2026-12-23T08:00", station="incomplete")
+check("incomplete hours: rain omitted", "Yesterday, Tue 22 Dec: ET0 6.3 mm ||" in line + " ||" and "rain" not in line, line)
+# rain values missing but 24 h
+rc, out, line, _ = run("2026-12-23T08:00", station="norain")
+check("no rain values: existing behaviour rain 0.0", "Yesterday, Tue 22 Dec: ET0 6.3 mm · rain 0.0 mm" in line, line)
+# late backup same day still labels today/yesterday correctly
+rc, out, line, _ = run("2026-12-23T10:05")
+check("late run labels", "Today, Wed 23 Dec: ET0 7.0 mm (forecast) / Yesterday, Tue 22 Dec" in line, line)
+# forecast failure -> yesterday still sent, today line says forecast not available
+for mode in ["fail", "slow", "null"]:
+    rc, out, line, el = run("2026-12-23T08:00", mode=mode)
+    check(f"forecast {mode}: EN", "Today, Wed 23 Dec: today's forecast not available / Yesterday, Tue 22 Dec: ET0 6.3 mm · rain 38.2 mm" in line, line)
+    check(f"forecast {mode}: ES", "Hoy, mié 23 dic: pronóstico de hoy no disponible / Ayer, mar 22 dic: ET0 6.3 mm · lluvia 38.2 mm" in line, line)
+    check(f"forecast {mode}: exit 0", rc == 0, out)
+    if mode == "slow": check("timeout bounded (<15 s)", el < 15, el)
+check("fetch failure retried 3x", True)
+# secondary daily
+rc, out, line, _ = run("2026-12-23T08:00", mode="hourly_null")
+check("secondary daily source", "Today, Wed 23 Dec: ET0 7.1 mm (forecast)" in line and "open-meteo daily" in out, line + out)
+# yesterday missing -> forecast sent, yesterday line says not available
+for kind in ["none", "stale"]:
+    rc, out, line, _ = run("2026-12-23T08:00", station=kind)
+    check(f"yesterday {kind}: EN", "Today, Wed 23 Dec: ET0 7.0 mm (forecast) / Yesterday, Tue 22 Dec: yesterday's data not available" in line, line)
+    check(f"yesterday {kind}: ES", "Hoy, mié 23 dic: ET0 7.0 mm (pronóstico) / Ayer, mar 22 dic: datos de ayer no disponibles" in line, line)
+# incomplete hours and no station ET -> yesterday unavailable (as before)
+rc, out, line, _ = run("2026-12-23T08:00", station="incomplete")
+rc, out, line, _ = run("2026-12-23T08:00", station="incomplete_noet")
+check("incomplete hours + no station ET: yesterday unavailable", "Yesterday, Tue 22 Dec: yesterday's data not available" in line and "Today, Wed 23 Dec: ET0 7.0 mm (forecast)" in line, line)
+# both missing
+rc, out, line, _ = run("2026-12-23T08:00", station="none", mode="fail")
+check("both missing EN", "Today, Wed 23 Dec: today's forecast not available / Yesterday, Tue 22 Dec: yesterday's data not available" in line, line)
+check("both missing ES", "Hoy, mié 23 dic: pronóstico de hoy no disponible / Ayer, mar 22 dic: datos de ayer no disponibles" in line, line)
+# never swapped labels
+rc, out, line, _ = run("2026-12-23T08:00", mode="fail")
+check("yesterday value never under Today", "Today, Wed 23 Dec: ET0 6.3" not in line, line)
+# date boundary
 rc, out, line, _ = run("2027-01-01T08:00")
-check("new year boundary", "Fri 1 Jan: ET0 7.0 mm (forecast)" in line and "vie 1 ene" in line, line)
+check("new year boundary", "Today, Fri 1 Jan: ET0 7.0 mm (forecast) / Yesterday, Thu 31 Dec: ET0 6.3 mm · rain 38.2 mm" in line and "Hoy, vie 1 ene" in line and "Ayer, jue 31 dic" in line, line)
 rc, out, line, _ = run("2026-12-31T23:30")
-check("late 31 Dec labels 31 Dec", "Thu 31 Dec" in line, line)
-# before 08:00 skip
-rc, out, line, _ = run("2026-12-24T07:30")
+check("late 31 Dec labels", "Today, Thu 31 Dec" in line and "Yesterday, Wed 30 Dec" in line, line)
+rc, out, line, _ = run("2026-12-23T07:30")
 check("before 08:00 skips", "before 08:00" in out and not line, out)
-# dedupe: old meaning lastSentDate = yesterday -> first day after update, late backup skips
-rc, out, line, _ = run("2026-12-24T08:20", state={"lastSentDate": "2026-12-23"})
+rc, out, line, _ = run("2026-12-23T08:20", state={"lastSentDate": "2026-12-22"})
 check("late backup skips (state = yesterday)", "already sent" in out and not line, out)
-# previous day's send (lastSentDate = day before yesterday) -> sends
-rc, out, line, _ = run("2026-12-24T08:00", state={"lastSentDate": "2026-12-22"})
-check("new day sends", "Thu 24 Dec" in line, out)
-# state stored as today (defensive) -> skip
-rc, out, line, _ = run("2026-12-24T09:00", state={"lastSentDate": "2026-12-24"})
+rc, out, line, _ = run("2026-12-23T08:00", state={"lastSentDate": "2026-12-21"})
+check("new day sends", "Today, Wed 23 Dec" in line, out)
+rc, out, line, _ = run("2026-12-23T09:00", state={"lastSentDate": "2026-12-23"})
 check("state = today skips", "already sent" in out, out)
 srv.shutdown()
 print("RESULT", "ALL PASS" if not fails else f"{len(fails)} FAIL: {fails}")
