@@ -4,7 +4,7 @@ Three lines, today first:
   EN "Today, Wed 23 Dec: ET0 6.9 mm (forecast)" / "Alfalfa irrigation: 7.7 mm" / "Yesterday, Tue 22 Dec: ET0 6.3 mm · rain 38.2 mm"
   ES "Hoy, mié 23 dic: ET0 6.9 mm (pronóstico)" / "Riego alfalfa: 7.7 mm" / "Ayer, mar 22 dic: ET0 6.3 mm · lluvia 38.2 mm"
 Alfalfa irrigation (gross pivot depth) = max(0, ALFALFA_KC x today's forecast ET0 - rain credit) / PIVOT_EFFICIENCY,
-where rain credit = leftover station-measured rain (see rain_credit); omitted when the forecast is unavailable.
+where rain credit = leftover effective rain, RAIN_EFFECTIVE_FRACTION x station-measured rain (see rain_credit); omitted when the forecast is unavailable.
 Forecast ET0 = median across the app's 5 Open-Meteo models (ECMWF IFS, GFS, ICON, GEM, best match) of the
 hourly FAO ET0 summed over today's local day (hours 01:00 .. next day 00:00, the A-06 preceding-hour rule),
 the same blend and day total as the app's forecast-accuracy panel (verify.py), but from today's latest
@@ -31,6 +31,7 @@ TEST = os.environ.get("TEST") == "1"; DRY = os.environ.get("DRY_RUN") == "1"
 ALFALFA_KC = 0.95        # FAO-56 Table 12, alfalfa hay, averaged over cutting effects, for GRASS-reference ET0 (the forecast is FAO grass ET0; do not use alfalfa-reference ETr factors)
 PIVOT_EFFICIENCY = 0.85  # typical center-pivot application efficiency (assumption; change here if Adrian gives another value)
 RAIN_CREDIT_CAP = 20.0   # mm: most leftover measured rain carried over to later days (assumption)
+RAIN_EFFECTIVE_FRACTION = 0.6  # share of measured rain that counts for the crop (Adrian, 24 Dec 2026: 60%; 20 mm rain gives 12 mm credit)
 RAIN_LOOKBACK_DAYS = 14  # full ART days before today used to rebuild the rain credit (stateless, oldest to newest)
 DOW = {"en": "Mon Tue Wed Thu Fri Sat Sun".split(), "es": "lun mar mié jue vie sáb dom".split()}
 MON = {"en": "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(), "es": "ene feb mar abr may jun jul ago sep oct nov dic".split()}
@@ -160,7 +161,7 @@ def rain_credit():
             # older gap: restart the balance after the gap (credit 0). Carry-over lasts only a few days
             # (cap 20 mm, ~6 mm/day crop use), so a gap older than yesterday rarely matters.
             info["days"].append({"d": d, "rain": r_, "et0": e_, "credit": 0.0, "gap": True}); credit = 0.0; continue
-        credit = min(RAIN_CREDIT_CAP, max(0.0, credit + r_ - ALFALFA_KC * e_))
+        credit = min(RAIN_CREDIT_CAP, max(0.0, credit + RAIN_EFFECTIVE_FRACTION * r_ - ALFALFA_KC * e_))
         info["days"].append({"d": d, "rain": round(r_, 1), "et0": round(e_, 2), "credit": round(credit, 2)})
     # today's station rain from 00:00 to send time (today's hourly rows, each hour once)
     tk = sorted(k for k in Hs if k.startswith(ts_))
@@ -176,8 +177,8 @@ def rain_credit():
         if obs_.date() != today or (now - obs_).total_seconds() > 3 * 3600: today_rain = None  # stale station data
     except Exception: today_rain = None
     if today_rain is None: info["missing"] = ts_; return None, info
-    credit = min(RAIN_CREDIT_CAP, credit + today_rain)
-    info["todayRain"] = round(today_rain, 1); info["credit"] = round(credit, 2)
+    credit = min(RAIN_CREDIT_CAP, credit + RAIN_EFFECTIVE_FRACTION * today_rain)
+    info["todayRain"] = round(today_rain, 1); info["rainEffectiveFraction"] = RAIN_EFFECTIVE_FRACTION; info["credit"] = round(credit, 2)
     return credit, info
 
 now = dt.datetime.now(TZ)
@@ -291,7 +292,8 @@ state.update(lastSentDate=ys, sentAt=now.isoformat(timespec="minutes"), et0=et, 
              forecastEt0=fet, forecastDate=ts_, forecastSrc=fsrc,
              alfalfaIrrigation=irr, alfalfaIrrigationStatus=irr_status, rainCredit=None if credit is None else round(credit, 2),
              rainCreditTodayRain=rinfo.get("todayRain"), rainCreditSource=rinfo.get("source"), rainCreditDays=rinfo.get("days"),
-             alfalfaKc=ALFALFA_KC, pivotEfficiency=PIVOT_EFFICIENCY, rainCreditCap=RAIN_CREDIT_CAP)
+             alfalfaKc=ALFALFA_KC, pivotEfficiency=PIVOT_EFFICIENCY, rainCreditCap=RAIN_CREDIT_CAP,
+             rainEffectiveFraction=RAIN_EFFECTIVE_FRACTION)
 json.dump(state, open(ST, "w"), indent=1)
 from alert_log import log_alert
 log_alert(now.isoformat(timespec="minutes"), "eto", et if et is not None else fet, body("en"), body("es"), None, st.get("observed"))

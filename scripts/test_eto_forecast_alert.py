@@ -180,41 +180,62 @@ for kind in ["none", "stale"]:
 rc, out, line, _ = run("2026-12-23T10:05")
 check("late run keeps irrigation line", IRR_EN in line and "Today, Wed 23 Dec" in line, line)
 src = open(os.path.join(HERE, "eto_daily.py")).read()
-check("state stores irrigation, credit, Kc, efficiency, cap next to forecastEt0", "forecastEt0=fet, forecastDate=ts_, forecastSrc=fsrc," in src and "alfalfaIrrigation=irr, alfalfaIrrigationStatus=irr_status, rainCredit=" in src and "alfalfaKc=ALFALFA_KC, pivotEfficiency=PIVOT_EFFICIENCY, rainCreditCap=RAIN_CREDIT_CAP)" in src)
+check("state stores irrigation, credit, Kc, efficiency, cap next to forecastEt0", "forecastEt0=fet, forecastDate=ts_, forecastSrc=fsrc," in src and "alfalfaIrrigation=irr, alfalfaIrrigationStatus=irr_status, rainCredit=" in src and "alfalfaKc=ALFALFA_KC, pivotEfficiency=PIVOT_EFFICIENCY, rainCreditCap=RAIN_CREDIT_CAP," in src and "rainEffectiveFraction=RAIN_EFFECTIVE_FRACTION)" in src)
 check("constants named with sources", "ALFALFA_KC = 0.95" in src and "PIVOT_EFFICIENCY = 0.85" in src and "FAO-56 Table 12" in src)
 check("log text carries the lines (bell)", 'log_alert(now.isoformat(timespec="minutes"), "eto", et if et is not None else fet, body("en"), body("es")' in src)
 
 # --- rain credit ---
 def D(now, k): return (dt.datetime.fromisoformat(now).date() - dt.timedelta(days=k)).isoformat()
 N = "2026-12-23T08:00"
-# partial cover: yesterday rain 9.7, ET0 6.0 -> credit 9.7 - 5.7 = 4.0; use 6.65; net 2.65 / 0.85 = 3.1
+# partial cover (60% rule): yesterday rain 16, ET0 6.0 -> credit 0.6*16 - 5.7 = 3.9; use 6.65; net 2.75 / 0.85 = 3.2
+rc, out, line, _ = run(N, hist={D(N, 1): (16.0, 6.0)})
+check("partial cover EN", "Alfalfa irrigation: 3.2 mm (rain deducted)" in line, line + out)
+check("partial cover ES", "Riego alfalfa: 3.2 mm (lluvia descontada)" in line, line)
+# 60%: yesterday rain 9.7 -> credit 5.82 - 5.7 = 0.12 -> 7.7 (rain deducted)
 rc, out, line, _ = run(N, hist={D(N, 1): (9.7, 6.0)})
-check("partial cover EN", "Alfalfa irrigation: 3.1 mm (rain deducted)" in line, line + out)
-check("partial cover ES", "Riego alfalfa: 3.1 mm (lluvia descontada)" in line, line)
-# full cover: yesterday 38.2 -> credit capped at 20
+check("60% of rain counted (9.7 mm -> credit 0.12)", "Alfalfa irrigation: 7.7 mm (rain deducted)" in line and "\"credit\": 0.12" in out, line + out)
+check("fraction constant is 0.6", "RAIN_EFFECTIVE_FRACTION = 0.6" in src)
+# full cover: yesterday 38.2 -> 0.6*38.2 = 22.92 - 5.98 = 16.94 (below cap)
 rc, out, line, _ = run(N, hist={D(N, 1): (38.2, 6.29)})
 check("full cover EN", "Alfalfa: no irrigation needed (enough rain)" in line, line)
 check("full cover ES", "Alfalfa: no hace falta regar (lluvia suficiente)" in line, line)
-check("cap 20 applied", "'credit': 20.0" in out and "'credit': 30.0" not in out, out)
+check("full rain shown in Yesterday line", "Yesterday, Tue 22 Dec: ET0 6.3 mm · rain 38.2 mm" in line and "lluvia 38.2 mm" in line, line)
+# cap applies to the halved... to the 60% credit: yesterday rain 60 -> 36 - 5.7 = 30.3 -> capped 20
+rc, out, line, _ = run(N, hist={D(N, 1): (60.0, 6.0)})
+check("cap 20 applied after 60%", "'credit': 20.0" in out and "'credit': 30.0" not in out, out)
 check("cap constant is 20", "RAIN_CREDIT_CAP = 20.0" in src)
-# cap also applies after adding today's rain: yesterday credit 19.3 (rain 25 three? no) -> use yesterday rain 25 -> 19.3, today rain 5 -> capped 20
-rc, out, line, _ = run(N, hist={D(N, 1): (25.0, 6.0), "todayRain": 5.0})
+# cap also applies after adding today's rain: yesterday rain 40 -> 24 - 5.7 = 18.3, today rain 10 -> +6 -> capped 20
+rc, out, line, _ = run(N, hist={D(N, 1): (40.0, 6.0), "todayRain": 10.0})
 check("cap 20 applied after today's rain", "\"credit\": 20.0" in out, out)
-# multi-day carryover: rain 3 days ago 25, then dry: 25-5.7=19.3 -> 13.6 -> 7.9 at yesterday end; use 6.65 -> net 0 -> none needed? 7.9 > 6.65 yes
-rc, out, line, _ = run(N, hist={D(N, 3): (25.0, 6.0)})
+# multi-day carryover: rain 3 days ago 40 -> 24-5.7=18.3 -> 12.6 -> 6.9 at yesterday end; use 6.65 -> covered
+rc, out, line, _ = run(N, hist={D(N, 3): (40.0, 6.0)})
 check("multi-day carryover covers today", "no irrigation needed" in line, line + out)
+# credit running out, then irrigation resuming: rain 45 five days ago (capped at 20), dry after
+seq = []
+for back, rain_ago in [(1, 40.0)]:
+    pass
+rc, out, line1, _ = run(N, hist={D(N, 1): (45.0, 6.0)})   # credit 20 -> none needed
+rc, out, line2, _ = run(N, hist={D(N, 2): (45.0, 6.0)})   # 20 - 5.7 = 14.3 -> none needed
+rc, out, line3, _ = run(N, hist={D(N, 3): (45.0, 6.0)})   # 8.6 -> none needed
+rc, out, line4, _ = run(N, hist={D(N, 4): (45.0, 6.0)})   # 2.9 -> partial (6.65-2.9)/0.85 = 4.4
+rc, out, line5, _ = run(N, hist={D(N, 5): (45.0, 6.0)})   # 0 -> full 7.8
+check("credit runs out: day after rain", "no irrigation needed" in line1, line1)
+check("credit runs out: 2 days after", "no irrigation needed" in line2, line2)
+check("credit runs out: 3 days after", "no irrigation needed" in line3, line3)
+check("credit runs out: 4 days after partial", "Alfalfa irrigation: 4.4 mm (rain deducted)" in line4, line4)
+check("credit used up: 5 days after irrigation resumes", "/ Alfalfa irrigation: 7.8 mm /" in line5, line5)
 # carryover partly: rain 4 days ago 20 -> 14.3, 8.6, 2.9, then... compute: day-4 credit 14.3, day-3 8.6, day-2 2.9, day-1 0 -> dry
 rc, out, line, _ = run(N, hist={D(N, 4): (20.0, 6.0)})
 check("carryover used up after 4 days -> dry", "/ Alfalfa irrigation: 7.8 mm /" in line, line + out)
-# rain 2 days ago 20: 14.3 -> 8.6 yesterday end; net 6.65-8.6 < 0 -> full
-rc, out, line, _ = run(N, hist={D(N, 2): (20.0, 6.0)})
+# rain 2 days ago 40: 24-5.7=18.3 -> 12.6 yesterday end > 6.65 -> full
+rc, out, line, _ = run(N, hist={D(N, 2): (40.0, 6.0)})
 check("carryover from 2 days ago", "no irrigation needed" in line, line + out)
-# rain after midnight before the send: dry history, today rain 5 -> net (6.65-5)/0.85 = 1.9
+# rain after midnight before the send: dry history, today rain 5 -> 3.0 counted; net (6.65-3)/0.85 = 4.3
 rc, out, line, _ = run(N, hist={"todayRain": 5.0})
-check("rain after midnight counted", "Alfalfa irrigation: 1.9 mm (rain deducted)" in line and "todayRain" in out, line + out)
-# today's rain counted once: today 3 + yesterday credit 0 -> (6.65-3)/0.85 = 4.3
+check("rain after midnight counted at 60%", "Alfalfa irrigation: 4.3 mm (rain deducted)" in line and "todayRain" in out, line + out)
+# today's rain counted once: today 3 -> 1.8; (6.65-1.8)/0.85 = 5.7
 rc, out, line, _ = run(N, hist={"todayRain": 3.0})
-check("today rain once", "Alfalfa irrigation: 4.3 mm (rain deducted)" in line, line + out)
+check("today rain once, at 60%", "Alfalfa irrigation: 5.7 mm (rain deducted)" in line, line + out)
 # missing yesterday rain -> full figure, rain data missing
 rc, out, line, _ = run(N, hist={"drop": [D(N, 1)]}, station="stale")  # no stored series for yesterday either
 check("missing yesterday rain EN", "/ Alfalfa irrigation: 7.8 mm (rain data missing) /" in line, line + out)
@@ -242,7 +263,7 @@ check("date change carryover", "Today, Fri 1 Jan" in line and "no irrigation nee
 rc, out, line, _ = run(N, mode="fail", hist={D(N, 1): (38.2, 6.0)})
 check("forecast missing: no alfalfa line", "Alfalfa" not in line, line)
 # rounds to 0.0 -> no irrigation needed: credit just below use so net/0.85 < 0.05
-rc, out, line, _ = run(N, hist={D(N, 1): (6.0 + 6.63, 6.0)})
+rc, out, line, _ = run(N, hist={D(N, 1): (20.6, 6.0)})  # 12.36 - 5.7 = 6.66 ~ use 6.65
 check("rounds to 0.0 -> no irrigation needed", "no irrigation needed" in line, line + out)
 srv.shutdown()
 print("RESULT", "ALL PASS" if not fails else f"{len(fails)} FAIL: {fails}")
