@@ -191,11 +191,15 @@ N = "2026-12-23T08:00"
 rc, out, line, _ = run(N, hist={D(N, 1): (9.7, 6.0)})
 check("partial cover EN", "Alfalfa irrigation: 3.1 mm (rain deducted)" in line, line + out)
 check("partial cover ES", "Riego alfalfa: 3.1 mm (lluvia descontada)" in line, line)
-# full cover: yesterday 38.2 -> credit capped at 30
+# full cover: yesterday 38.2 -> credit capped at 20
 rc, out, line, _ = run(N, hist={D(N, 1): (38.2, 6.29)})
 check("full cover EN", "Alfalfa: no irrigation needed (enough rain)" in line, line)
 check("full cover ES", "Alfalfa: no hace falta regar (lluvia suficiente)" in line, line)
-check("cap 30 applied", "'credit': 30.0" in out, out)
+check("cap 20 applied", "'credit': 20.0" in out and "'credit': 30.0" not in out, out)
+check("cap constant is 20", "RAIN_CREDIT_CAP = 20.0" in src)
+# cap also applies after adding today's rain: yesterday credit 19.3 (rain 25 three? no) -> use yesterday rain 25 -> 19.3, today rain 5 -> capped 20
+rc, out, line, _ = run(N, hist={D(N, 1): (25.0, 6.0), "todayRain": 5.0})
+check("cap 20 applied after today's rain", "\"credit\": 20.0" in out, out)
 # multi-day carryover: rain 3 days ago 25, then dry: 25-5.7=19.3 -> 13.6 -> 7.9 at yesterday end; use 6.65 -> net 0 -> none needed? 7.9 > 6.65 yes
 rc, out, line, _ = run(N, hist={D(N, 3): (25.0, 6.0)})
 check("multi-day carryover covers today", "no irrigation needed" in line, line + out)

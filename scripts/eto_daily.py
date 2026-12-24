@@ -30,7 +30,7 @@ TEST = os.environ.get("TEST") == "1"; DRY = os.environ.get("DRY_RUN") == "1"
 # --- Alfalfa irrigation (gross, what the pivot applies) = today's forecast ET0 x ALFALFA_KC / PIVOT_EFFICIENCY ---
 ALFALFA_KC = 0.95        # FAO-56 Table 12, alfalfa hay, averaged over cutting effects, for GRASS-reference ET0 (the forecast is FAO grass ET0; do not use alfalfa-reference ETr factors)
 PIVOT_EFFICIENCY = 0.85  # typical center-pivot application efficiency (assumption; change here if Adrian gives another value)
-RAIN_CREDIT_CAP = 30.0   # mm: most leftover measured rain carried over to later days (assumption)
+RAIN_CREDIT_CAP = 20.0   # mm: most leftover measured rain carried over to later days (assumption)
 RAIN_LOOKBACK_DAYS = 14  # full ART days before today used to rebuild the rain credit (stateless, oldest to newest)
 DOW = {"en": "Mon Tue Wed Thu Fri Sat Sun".split(), "es": "lun mar mié jue vie sáb dom".split()}
 MON = {"en": "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(), "es": "ene feb mar abr may jun jul ago sep oct nov dic".split()}
@@ -158,7 +158,7 @@ def rain_credit():
         if r_ is None or e_ is None:
             if i == 1: info["missing"] = d; return None, info   # yesterday missing: recent rain unknown
             # older gap: restart the balance after the gap (credit 0). Carry-over lasts only a few days
-            # (cap 30 mm, ~6 mm/day crop use), so a gap older than yesterday rarely matters.
+            # (cap 20 mm, ~6 mm/day crop use), so a gap older than yesterday rarely matters.
             info["days"].append({"d": d, "rain": r_, "et0": e_, "credit": 0.0, "gap": True}); credit = 0.0; continue
         credit = min(RAIN_CREDIT_CAP, max(0.0, credit + r_ - ALFALFA_KC * e_))
         info["days"].append({"d": d, "rain": round(r_, 1), "et0": round(e_, 2), "credit": round(credit, 2)})
