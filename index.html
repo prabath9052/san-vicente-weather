@@ -118,7 +118,7 @@ main{max-width:1180px;padding:12px 14px 24px}
 .tabs{display:flex;gap:4px;background:var(--card);border-radius:14px;padding:4px;box-shadow:var(--sh);margin:4px 0 12px;max-width:520px}
 .tabs button{flex:1;background:none;color:var(--mut);border-radius:10px;padding:10px 8px;display:flex;align-items:center;justify-content:center;gap:6px;font-weight:700;min-height:44px}
 .tabs button.on{background:var(--acc);color:#fff}.tabs .ti{font-size:1.1rem}
-body[data-tab=fc] main>[data-tab]:not([data-tab~=fc]),body[data-tab=farm] main>[data-tab]:not([data-tab~=farm]),body[data-tab=st] main>[data-tab]:not([data-tab~=st]){display:none!important}
+body[data-tab=fc] main>[data-tab]:not([data-tab~=fc]),body[data-tab=farm] main>[data-tab]:not([data-tab~=farm]),body[data-tab=map] main>[data-tab]:not([data-tab~=map]),body[data-tab=st] main>[data-tab]:not([data-tab~=st]){display:none!important}
 @media(max-width:600px){.tabs{position:fixed;left:0;right:0;bottom:0;margin:0;max-width:none;border-radius:16px 16px 0 0;z-index:1500;padding:4px 6px calc(4px + env(safe-area-inset-bottom));box-shadow:0 -3px 14px #0002}.tabs button{flex-direction:column;gap:2px;font-size:.72rem;padding:6px 4px}.tabs .ti{font-size:1.3rem}body.authed{padding-bottom:76px}}
 /* cards & boxes */
 section.box,.now{background:var(--card);border-radius:16px;box-shadow:var(--sh);border:0}
@@ -197,10 +197,10 @@ html[data-theme=dark] .sgsec .hm-h{background:#1d4a69}
 @media(min-width:900px){.tabs{max-width:none;width:100%;box-sizing:border-box;gap:8px;padding:6px}
 .tabs button{font-size:1.08rem;font-weight:800;min-height:54px;gap:10px;color:var(--fg);border:1px solid transparent}
 .tabs .ti{font-size:1.5rem;filter:none!important;opacity:1!important}
-.tabs button[data-t=fc]{background:#fff4dc;color:#9a5b00}.tabs button[data-t=farm]{background:#e3f1ff;color:#1d5f9e}.tabs button[data-t=st]{background:#e4f6ea;color:#1f7a45}
+.tabs button[data-t=fc]{background:#fff4dc;color:#9a5b00}.tabs button[data-t=farm]{background:#f1f6dc;color:#4f6b12}.tabs button[data-t=map]{background:#e3f1ff;color:#1d5f9e}.tabs button[data-t=st]{background:#e4f6ea;color:#1f7a45}
 .tabs button:hover{filter:brightness(.97)}
 .tabs button.on{background:var(--acc)!important;color:#fff!important;box-shadow:0 2px 8px #2f7fb855}
-html[data-theme=dark] .tabs button[data-t=fc]{background:#3a2f1a;color:#ffd58a}html[data-theme=dark] .tabs button[data-t=farm]{background:#1b2f45;color:#9fd0ff}html[data-theme=dark] .tabs button[data-t=st]{background:#1c3626;color:#9be3b5}}
+html[data-theme=dark] .tabs button[data-t=fc]{background:#3a2f1a;color:#ffd58a}html[data-theme=dark] .tabs button[data-t=farm]{background:#2c3a17;color:#d3e89a}html[data-theme=dark] .tabs button[data-t=map]{background:#1b2f45;color:#9fd0ff}html[data-theme=dark] .tabs button[data-t=st]{background:#1c3626;color:#9be3b5}}
 /* graph zoom */
 #sgBody .sg-w svg{touch-action:pan-y;cursor:crosshair}body.sgz #sgBody .sg-w svg{cursor:grab}
 .sg-reset{border:1px solid;border-radius:10px;padding:4px 12px;font-weight:700;font-size:.8rem;min-height:30px;background:#fff3d6!important;color:#8a5a00!important;border-color:#f0d49a!important}
@@ -585,7 +585,7 @@ html[data-theme=dark] .fm-risk.on{background:#552626;color:#ffd0d0}html[data-the
 <span id="userChip" hidden><span class="kuser">👤 <span id="userName"></span></span><button id="signOut" type="button" class="kitem">Sign out</button></span></div></div></div>
 </div></header>
 <main>
-<nav class="tabs" id="tabs" role="tablist"><button role="tab" data-t="fc" class="on"><span class="ti">🗓</span><span>Forecast</span></button><button role="tab" data-t="farm"><span class="ti">🚜</span><span>Farm</span></button><button role="tab" data-t="st"><span class="ti">📡</span><span>Station</span></button></nav>
+<nav class="tabs" id="tabs" role="tablist"><button role="tab" data-t="fc" class="on"><span class="ti">🗓</span><span>Forecast</span></button><button role="tab" data-t="farm"><span class="ti">🚜</span><span>Farm</span></button><button role="tab" data-t="map"><span class="ti">🗺</span><span>Rain map</span></button><button role="tab" data-t="st"><span class="ti">📡</span><span>Station</span></button></nav>
 <section id="smnBan" data-tab="fc" hidden aria-live="polite"></section>
 <section class="glance sk" id="glance" data-tab="fc"><b class="gl-h">Today at a glance</b><span id="glBody"></span></section>
 <div id="recBanner" class="rec-b" hidden><div id="recIntro"><span>Your account has no recovery email. Add one so you can reset your password if you forget it.</span> <button type="button" id="recOpen">Add recovery email</button></div>
@@ -1161,7 +1161,7 @@ new MutationObserver(arrange).observe($('nowg'),{childList:true});
 window.addEventListener('svstation',()=>{arrange();hero();glance()});
 // --- tabs ---
 function tagMain(){[...document.querySelector('main').children].forEach(n=>{if(n.dataset.tab||n.id==='tabs'||n.id==='recBanner')return;n.dataset.tab=n.id==='now'?'st':n.id==='mapbox'?'map':n.id==='status'?'fc':'fc'})}
-function setTab(t){if(t==='map')t='farm';tagMain();document.body.dataset.tab=t;localStorage.setItem('svTab',t);document.querySelectorAll('#tabs button').forEach(b=>{b.classList.toggle('on',b.dataset.t===t);b.setAttribute('aria-selected',b.dataset.t===t)});
+function setTab(t){tagMain();document.body.dataset.tab=t;localStorage.setItem('svTab',t);document.querySelectorAll('#tabs button').forEach(b=>{b.classList.toggle('on',b.dataset.t===t);b.setAttribute('aria-selected',b.dataset.t===t)});
  if(t==='map')setTimeout(()=>{if(window.svMapShow)svMapShow();else if(window.SVMAP)SVMAP.invalidateSize()},50);if(innerWidth<=600)scrollTo({top:0})}
 document.querySelectorAll('#tabs button').forEach(b=>b.onclick=()=>setTab(b.dataset.t));setTab(localStorage.getItem('svTab')||'fc');
 // --- farm alerts ---
