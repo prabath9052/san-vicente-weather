@@ -351,6 +351,7 @@ html[data-theme=dark] .sp-strip i.n,html[data-theme=dark] .sp-lg i.n{box-shadow:
 
 /* placed between the 7-day summary and the Farm notes: same spacing as the boxes around it */
 #spray{margin:12px 0 0}
+#farmOps #spray{margin:0}#farmTail:empty{display:none}
 #spray #spBody{flex:1 1 100%;min-width:0}
 </style><style id="smnc">/* official SMN alerts banner (SMN colours: yellow / orange / red) */
 #smnBan{display:flex;flex-direction:column;gap:8px;margin:0 0 12px}
@@ -595,14 +596,16 @@ html[data-theme=dark] .fm-risk.on{background:#552626;color:#ffd0d0}html[data-the
 <section class="sgsec" id="stGraphs" data-tab="st" hidden><div class="hm sg-inline"><div class="hm-h"><h3 id="sgTitle"></h3><button id="sgX" aria-label="Close">✕</button></div><div class="sg-tog" role="group" aria-label="Graph range"><button data-r="today">Today</button><button data-r="24h">Last 24 h</button><button data-r="48h" class="on">Last 48 h</button><button data-r="7d">Last 7 days</button></div><div class="hm-b" id="sgBody"></div></div></section>
 <div class="rtog" role="group" aria-label="Forecast length"><button data-n="7" class="on">7 days</button><button data-n="14">Extended <small>(days 8–14)</small></button></div><div class="cards" id="cards"></div><p class="muted" id="rcNote">Days 1–7 rain: “about X mm” = median of the sources weighted by each model’s recent accuracy at the station (the hourly popup adds up to the same total; the rain map uses the plain median), grey = min–max of the sources; chance = share of Open-Meteo ensemble members (ECMWF 51, GFS 31, GEM 21; every member counted equally) with ≥1 mm that day, or “n/N models” with ≥1 mm when ensemble data is missing.</p><div id="ext" hidden><h3 class="exth" style="margin-top:0">Days 8–14 <span class="tag Low">Extended outlook – low confidence</span></h3><div class="cards" id="cards2"></div><p class="muted">Days 8–14 are based on the Open-Meteo ensembles (ECMWF 51, GFS 31 to ~day 10, GEM 21 members; every member counted equally): median, 10–90% range and the share of members with ≥1 mm. The deterministic models (ECMWF, GFS, GEM to day 9; best match only when it is not a copy of another model) are shown for reference. Rain timing is not shown, models are 3–6-hourly this far out.</p></div>
 <section class="box"><h2>7-day summary</h2><p id="summary">Loading…</p><p class="muted sk-note" id="skNote" hidden></p></section>
-<section id="farmOps" data-tab="farm"><div id="farmBody">Loading…</div></section>
+<section id="farmOps" data-tab="farm"><div id="farmBody">Loading…</div>
+<section class="glance spray sk" id="spray" data-tab="farm"><b class="gl-h">Spray windows</b><span class="sp-sub">planning guide · next 3 days · ART</span><div id="spBody"></div></section>
+<div id="farmTail"></div>
+<section class="box" id="farmNotes" data-tab="farm"><h2>Farm notes</h2><div id="farm">—</div>
+<p class="muted">Field-work dry day = all sources ≤1 mm and rain chance &lt;30%.</p></section>
+</section>
 <section class="box" id="mapbox"><h2>Precipitation map — hourly &amp; daily (mm)</h2>
 <div id="pmap"><div class="pm-msg" id="pmMsg">Loading precipitation grid…</div><div class="pm-time" id="pmTime"></div><div class="pm-hint" id="pmHint" aria-live="polite">Use two fingers to move the map</div><div class="pm-legend" id="pmLegend"></div>
 <div class="pm-hbar" id="pmHbar"><span>Hour</span><input type="range" id="pmHr" min="0" max="23" step="1" value="0" aria-label="Hour of day"><b id="pmHrL">00:00</b></div><div class="pm-bar"><button id="pmPlay" title="Play" aria-label="Play">▶</button><div class="pm-days" id="pmDays"></div><button id="pmPrev" aria-label="Previous">‹</button><button id="pmNext" aria-label="Next">›</button><button id="pmMode" aria-pressed="false" style="display:none">Day total</button></div></div>
 <p class="muted" style="margin:.3em 0 0">Overlay: median of Open-Meteo models (ECMWF, GFS, ICON, GEM, best match) on a 0.75° grid (~1,050 points) — hourly precipitation (mm in the hour ending at the time shown; model-mean timing scaled to the daily median total, so hours add up to the day) or daily total (median). Grid is pre-computed every 3 h by a GitHub Action (falls back to a slower direct Open-Meteo daily fetch if the file is missing or stale). The San Vicente label shows the app's own forecast: the same scaled hourly mm as the hourly popup, or the 7-day summary value for day totals. <span id="pmSrc"></span> Basemap © Esri (World Shaded Relief), boundaries &amp; labels © Esri. Map: Leaflet.</p></section>
-<section class="glance spray sk" id="spray" data-tab="fc"><b class="gl-h">Spray windows</b><span class="sp-sub">planning guide · next 3 days · ART</span><div id="spBody"></div></section>
-<section class="box"><h2>Farm notes</h2><div id="farm">—</div>
-<p class="muted">Field-work dry day = all sources ≤1 mm and rain chance &lt;30%.</p></section>
 <section class="box"><details><summary><b>Per-model detail table</b></summary><div class="scroll" id="detail"></div></details></section>
 <p class="muted">Sources: Open-Meteo (ECMWF, GFS, ICON, GEM, best match + ECMWF 51-member ensemble), MET Norway/Yr, wttr.in. Values are never invented; “—” = no data.</p>
 </main>
@@ -1648,7 +1651,7 @@ let sel=null;
 // window chip: start/end relative to day k; past midnight -> '(+1 day)'; night hours -> moon + inversion note
 function chip(w,k,cont){const a=w.a-24*k,b=w.b-24*k,e=b>24?`${pad(b-24)} h <small>(${tx('next day','día siguiente')})</small>`:`${pad(b)} h`;
  const nt=w.nn?` <small class="sp-nt">🌙 ${w.nn===w.n?tx('night','noche'):tx('incl. night','incluye noche')} – ${tx('watch for inversion','atención a inversión')}</small>`:'';
- return `<span class="sp-w ${w.kind}${cont?' cont':''}" title="${w.why.length?tx('Marginal because: ','Marginal por: ')+w.why.map(why).join(', '):''}">${cont?'↳ 00':pad(a)}–${e}${w.cut?` <small>(${tx('continues','continúa')})</small>`:''} · ${tx(KL[w.kind][0],KL[w.kind][1])}${w.kind!=='good'&&w.why.length?` <small>(${w.why.slice(0,2).map(why).join(', ')})</small>`:''}${nt}${cont?` <small>(${tx('from the night before','desde la noche anterior')})</small>`:''}</span>`}
+ return `<span class="sp-w ${w.kind}${cont?' cont':''}" title="${w.why.length?tx('Marginal because: ','Marginal por: ')+w.why.map(why).join(', '):''}">${cont?'00':pad(a)}–${e}${w.cut?` <small>(${tx('continues','continúa')})</small>`:''} · ${tx(KL[w.kind][0],KL[w.kind][1])}${w.kind!=='good'&&w.why.length?` <small>(${w.why.slice(0,2).map(why).join(', ')})</small>`:''}${nt}${cont?` <small>(${tx('from the night before','desde la noche anterior')})</small>`:''}</span>`}
 function render(){const el=$('spBody');if(!el||typeof G.svHours!=='function'||!G.SV_HR)return;const nowH=artNow().getUTCHours();let h='';
  const days=[0,1,2,3].map(k=>G.svHours(dayS(k))||[]);const AD=analyseDays(days,nowH,3);
  for(let k=0;k<3;k++){const d=dayS(k);const H=days[k];if(!H||H.length<20)continue;const A=AD[k];

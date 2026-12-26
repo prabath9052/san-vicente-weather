@@ -84,7 +84,7 @@
 
   function render() {
     const B = document.getElementById('farmBody'); if (!B) return;
-    if (!FC) { B.innerHTML = `<section class="box"><p>${L('Forecast unavailable', 'Pronóstico no disponible')}${lastErr ? ' (' + esc(lastErr) + ')' : ''}</p></section>`; return; }
+    if (!FC) { const TL = document.getElementById('farmTail'); if (TL) TL.innerHTML = ''; B.innerHTML = `<section class="box"><p>${L('Forecast unavailable', 'Pronóstico no disponible')}${lastErr ? ' (' + esc(lastErr) + ')' : ''}</p></section>`; return; }
     const today = todayART();
     const days = [...Array(8)].map((_, k) => fcDay(F.addDays(today, k)));
     const H = stationDaily();
@@ -172,7 +172,8 @@
     h += `<div class="sp-lg"><span><i style="background:#3f9a3c"></i>${L('Good: RH 40–70%', 'Bueno: HR 40–70%')}</span><span><i style="background:#e8b443"></i>${L('Marginal', 'Regular')}</span><span><i style="background:#d36b5a"></i>${L('Too dry, dew/too wet or rain', 'Muy seco, rocío/muy húmedo o lluvia')}</span></div>`;
     h += `<p class="fm-note">${L('Evening-to-morning hours (18:00–09:00) are highlighted; daytime hours are faded. Too dry (RH < 35–40%) shatters leaves; RH > 75–80%, temperature near dew point or rain makes bales too wet.', 'Se destacan las horas de la tarde a la mañana (18:00–09:00); las horas diurnas se ven atenuadas. Muy seco (HR < 35–40%) quiebra las hojas; HR > 75–80%, temperatura cerca del punto de rocío o lluvia humedece los fardos.')}</p></section>`;
 
-    // ---- 4. risks + radar
+    B.innerHTML = h; h = '';
+    // ---- 4. risks + radar (rendered after Spray windows, into #farmTail)
     h += `<section class="box"><h2>⚠️ ${L('Field risk outlook', 'Riesgos para el campo')} <small>${L('next 7 days', 'próximos 7 días')}</small></h2><table class="fm-tbl"><thead><tr><th>${L('Day', 'Día')}</th><th>${L('Gusts ≥ 40 km/h', 'Ráfagas ≥ 40 km/h')}</th><th>${L('Heat ≥ 35°C', 'Calor ≥ 35°C')}</th><th>${L('Frost ≤ 2°C', 'Helada ≤ 2°C')}</th></tr></thead><tbody>`;
     for (let k = 0; k < 7; k++) {
       const d = F.addDays(today, k), ids = dayHours(d, false);
@@ -184,7 +185,7 @@
     }
     h += `</tbody></table><div class="fm-sub">📡 ${L('Live SMN radar & satellite', 'Radar y satélite del SMN en vivo')}</div><div class="fm-links"><a href="https://www.smn.gob.ar/radar" target="_blank" rel="noopener">📡 ${L('SMN radar', 'Radar SMN')} ↗</a><a href="https://www.smn.gob.ar/satelite" target="_blank" rel="noopener">🛰 ${L('SMN satellite', 'Satélite SMN')} ↗</a></div>`;
     h += `<p class="fm-note">${L('Opens the official SMN site in a new tab.', 'Abre el sitio oficial del SMN en una pestaña nueva.')}</p></section>`;
-    B.innerHTML = h;
+    const TL = document.getElementById('farmTail'); if (TL) TL.innerHTML = h; else B.innerHTML += h;
   }
   async function refresh() { await loadData(); render(); }
   window.svFarmRefresh = refresh;
